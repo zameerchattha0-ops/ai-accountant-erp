@@ -60,6 +60,9 @@ _TOOL_ENTITY_MAP: Dict[str, Tuple[str, str]] = {
     "get_fixed_asset": ("fixed_asset", "fetched"),
     "dispose_fixed_asset": ("fixed_asset", "disposed"),
     "record_asset_depreciation": ("fixed_asset", "updated"),
+    "create_purchase_order": ("purchase_order", "created"),
+    "get_purchase_order": ("purchase_order", "fetched"),
+    "update_document_status": ("document", "updated"),
 }
 
 _VERB_TO_ACTION = {
@@ -76,12 +79,13 @@ _VERB_TO_ACTION = {
 }
 
 _NAME_KEYS = (
-    "name", "customer_name", "supplier_name", "account_name",
+    "name", "customer_name", "supplier_name", "party_name", "account_name",
     "display_name", "title", "description",
 )
 _NUMBER_KEYS = (
     "journal_number", "invoice_number", "bill_number", "receipt_number",
     "payment_number", "quotation_number", "credit_note_number",
+    "po_number", "promoted_reference", "reference",
     "document_number", "number", "code",
 )
 _TOTAL_KEYS = (
@@ -172,12 +176,62 @@ def build_affected_entities(
 ) -> List[Dict[str, Any]]:
     """Canonical affected-entities list from tool results (contract-safe)."""
     entities: List[Dict[str, Any]] = []
+    _doc_type_map = {
+        "purchase_bill": "bill",
+        "purchase_order": "purchase_order",
+        "invoice": "invoice",
+        "quotation": "quotation",
+        "product": "product",
+    }
     for tr in tool_results or []:
         if not getattr(tr, "success", False):
             continue
-        entity = build_affected_entity(
-            getattr(tr, "tool_name", ""), getattr(tr, "data", None)
-        )
+        t_name = getattr(tr, "tool_name", "")
+        t_data = getattr(tr, "data", None)
+        if (
+            t_name == "update_document_status"
+            and isinstance(t_data, dict)
+            and isinstance(t_data.get("documents"), list)
+        ):
+            base_type = _doc_type_map.get(
+                str(t_data.get("document_type") or "").lower(), "document"
+            )
+            for doc in t_data["documents"]:
+                if not isinstance(doc, dict):
+                    continue
+                doc_id = doc.get("id")
+                if not doc_id:
+                    continue
+                promo_ref = str(doc.get("promoted_reference") or doc.get("reference") or "").strip()
+                new_st = str(doc.get("new_status") or t_data.get("target_status") or "").upper()
+                ent_type = (
+                    "bill"
+                    if (new_st == "BILLED" and promo_ref.upper().startswith(("PUR-", "BILL-")))
+                    else base_type
+                )
+                ent: Dict[str, Any] = {
+                    "type": ent_type,
+                    "action": "updated",
+                    "id": str(doc_id),
+                }
+                if doc.get("party_name"):
+                    ent["name"] = str(doc["party_name"]).strip()[:200]
+                elif doc.get("reference"):
+                    ent["name"] = str(doc["reference"]).strip()[:200]
+                if promo_ref:
+                    ent["number"] = promo_ref
+                elif doc.get("reference"):
+                    ent["number"] = str(doc["reference"]).strip()
+                if doc.get("total") is not None:
+                    try:
+                        ent["total"] = float(doc["total"])
+                    except (TypeError, ValueError):
+                        pass
+                entities.append(ent)
+                if len(entities) >= max_entities:
+                    return entities
+            continue
+        entity = build_affected_entity(t_name, t_data)
         if entity:
             entities.append(entity)
         if len(entities) >= max_entities:

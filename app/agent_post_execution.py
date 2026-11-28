@@ -193,15 +193,17 @@ def mutation_date(tc: ToolCall, tr: Optional[ToolResult]) -> Optional[str]:
 RECORDED_DATE_KEYS = (
     "transaction_date", "invoice_date", "bill_date", "expense_date",
     "quotation_date", "credit_note_date", "return_date", "receipt_date",
-    "payment_date", "transfer_date",
+    "payment_date", "transfer_date", "order_date", "document_date",
 )
 
 
 def extract_recorded_date(tool_results: List[ToolResult]) -> Tuple[Optional[str], bool]:
-    """Recorded transaction date and defaulted flag from mutation results."""
+    """Recorded transaction date and defaulted flag from successful mutation results."""
     date_val: Optional[str] = None
     defaulted = False
     for tr in tool_results or []:
+        if not getattr(tr, "success", True):
+            continue
         data = tr.data if isinstance(tr.data, dict) else {}
         if not date_val:
             for key in RECORDED_DATE_KEYS:

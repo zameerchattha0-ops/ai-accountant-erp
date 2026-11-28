@@ -320,6 +320,15 @@ _INTENT_PATTERNS: List[tuple[str, list[str]]] = [
 
     # New document types
 
+    # Existing-document stage transitions MUST precede create_purchase_order:
+    # "We have sent RFQ-000005 as a PO to the supplier" or "received items of PO-000002"
+    # mutate an existing reference and must never fall into create_purchase_order.
+    ("update_document_status", [
+        r"\b(?:sent|send|issue|issued|convert|converted|promote|promoted|mark|marked|set|update|updated|approve|approved|confirm|confirmed|received|receive|cancel|cancelled|canceled)\b[^.\n]*\b(?:rfq|po|grn)[-_ \t]*\d+\b",
+        r"\b(?:rfq|po|grn)[-_ \t]*\d+\b[^.\n]*\b(?:as\s+(?:a\s+)?po|to\s+(?:a\s+)?po|purchase\s+order|ordered|received|grn|goods?\s+receipt|billed|bill|cancel|cancelled|canceled)\b",
+        r"\b(?:mark|set|update|change|convert|promote)\b[^.\n]*\b(?:pur|bill|inv|qtn)[-_ \t]*\d+\b",
+    ]),
+
     # convert_quotation MUST precede create_quotation: "convert quotation to
 
     # invoice" also matches the generic quotation pattern below.
@@ -1701,8 +1710,51 @@ def plan(
         or (prefill_entities or {}).get("provisional_intent_hint")
 
     )
+    if _semantic_intent == "update_purchase_order_status":
+        _semantic_intent = "update_document_status"
 
-    if _semantic_intent and _semantic_intent in _SEMANTIC_INTENTS:
+    # Explicit procurement stage-reference transitions ("sent RFQ-000005 as a PO",
+    # "received the items of PO-000002", "convert GRN-000001 to bill") are
+    # unambiguous document lifecycle transitions and must not be hijacked into
+    # generic record_purchase or create_purchase_order by an upstream hint.
+    _doc_ref_matches = re.findall(
+        r"\b((?:RFQ|PO|GRN|PUR|BILL|INV|QTN)[-_ \t]?\d+)\b",
+        msg,
+        re.I,
+    )
+    _norm_doc_refs = [
+        re.sub(r"[-_ \t]+", "-", m.strip().upper())
+        for m in _doc_ref_matches
+        if m.strip()
+    ]
+    _has_proc_ref = any(
+        r.startswith(("RFQ-", "PO-", "GRN-")) or re.match(r"^(?:RFQ|PO|GRN)\d+$", r)
+        for r in _norm_doc_refs
+    )
+    _is_return_or_pay = bool(
+        re.search(r"\b(?:return|returned|refund|credit\s+note|debit\s+note)\b", msg_lower)
+        or (
+            re.search(r"\b(?:paid|pay|payment|settle|settlement)\b", msg_lower)
+            and not _has_proc_ref
+        )
+    )
+    _has_stage_transition_verb = bool(
+        re.search(
+            r"\b(?:sent|send|issue|issued|convert|converted|promote|promoted|"
+            r"mark|marked|set|update|updated|approve|approved|confirm|confirmed|"
+            r"received|receive|cancel|cancelled|canceled|billed|bill)\b",
+            msg_lower,
+        )
+    )
+    _forced_status_intent = (
+        _has_proc_ref
+        and _has_stage_transition_verb
+        and not _is_return_or_pay
+    )
+
+    if _forced_status_intent:
+        intent = "update_document_status"
+    elif _semantic_intent and _semantic_intent in _SEMANTIC_INTENTS:
         intent = _semantic_intent
     else:
         intent = _identify_intent(msg_lower)
@@ -1770,6 +1822,60 @@ def plan(
     m_inv = re.search(r"\binvoice\s+(?:no\.?|#)?\s*([a-zA-Z0-9_-]+)", msg_lower)
     if m_inv and m_inv.group(1).strip().lower() not in _STOP_REFS:
         entities["invoice_number"] = m_inv.group(1).strip()
+
+    if _norm_doc_refs:
+        if "reference_numbers" not in entities and len(_norm_doc_refs) > 1:
+            entities["reference_numbers"] = _norm_doc_refs
+        if not entities.get("document_reference"):
+            entities["document_reference"] = _norm_doc_refs[0]
+        if intent in ("update_document_status", "update_purchase_order_status"):
+            first_ref = entities["document_reference"].upper()
+            if first_ref.startswith(("RFQ-", "PO-", "GRN-")) or re.match(r"^(?:RFQ|PO|GRN)\d+$", first_ref):
+                entities["document_type"] = "purchase_order"
+            elif first_ref.startswith(("PUR-", "BILL-")) and not entities.get("document_type"):
+                entities["document_type"] = "purchase_bill"
+            elif first_ref.startswith("INV-") and not entities.get("document_type"):
+                entities["document_type"] = "invoice"
+            elif first_ref.startswith("QTN-") and not entities.get("document_type"):
+                entities["document_type"] = "quotation"
+
+    if intent in ("update_document_status", "update_purchase_order_status"):
+        eff_doc_type = str(entities.get("document_type") or "").lower()
+        if eff_doc_type == "purchase_order" or _has_proc_ref:
+            entities["document_type"] = "purchase_order"
+            cur_ts = str(entities.get("target_status") or "").upper()
+            # Guard against invalid/hallucinated statuses (e.g. PAID/VOIDED/OPEN on PO/RFQ/GRN)
+            if not cur_ts or cur_ts in ("PAID", "OPEN", "VOIDED", "ISSUED", "SENT"):
+                if re.search(r"\b(?:cancel|cancelled|canceled|void|voided)\b", msg_lower):
+                    entities["target_status"] = "CANCELLED"
+                elif re.search(
+                    r"\b(?:bil+ed|(?:convert|converted|turn|promote)\b[^.\n]*\bto\s+(?:a\s+)?(?:purchase\s+)?bill|make\s+(?:a\s+)?(?:purchase\s+)?bill|generate\s+(?:a\s+)?(?:purchase\s+)?bill|create\s+(?:a\s+)?(?:purchase\s+)?bill)\b",
+                    msg_lower,
+                ):
+                    entities["target_status"] = "BILLED"
+                elif re.search(
+                    r"\b(?:received|receive\s+(?:all\s+|the\s+)?(?:items?|goods?|order|stock|shipment|delivery)|goods?\s+receipt|(?:as|to|issue)\s+(?:a\s+)?grn|\bgrn\b(?![-_ \t]*\d))\b",
+                    msg_lower,
+                ):
+                    entities["target_status"] = "RECEIVED"
+                elif re.search(
+                    r"\b(?:as\s+(?:a\s+)?po|to\s+(?:a\s+)?po|issue(?:d)?\s+(?:as\s+)?(?:a\s+)?po|purchase\s+order|ordered|approv(?:e|ed)|confirm(?:ed)?)\b",
+                    msg_lower,
+                ):
+                    entities["target_status"] = "ORDERED"
+        elif not entities.get("target_status"):
+            if eff_doc_type in ("purchase_bill", "invoice"):
+                if re.search(r"\b(?:paid|settled|settle)\b", msg_lower):
+                    entities["target_status"] = "PAID"
+                elif re.search(r"\b(?:void|voided|cancel|cancelled|canceled)\b", msg_lower):
+                    entities["target_status"] = "VOIDED"
+                elif re.search(r"\bissued?\b", msg_lower):
+                    entities["target_status"] = "ISSUED"
+            elif eff_doc_type == "quotation":
+                if re.search(r"\baccepted?\b", msg_lower):
+                    entities["target_status"] = "ACCEPTED"
+                elif re.search(r"\brejected?\b", msg_lower):
+                    entities["target_status"] = "REJECTED"
 
     # Report/list intents accept a relative period ("this month", "last
 
@@ -1980,12 +2086,15 @@ def plan(
 
             "bank_name", "employee_name", "project_name", "customer_name", "supplier_name",
 
-            "date_of_joining", "basic_salary", "invoice_number", "bill_number", "invoice_id", "bill_id", "item_description", "description", "item_quantity", "quantity"
+            "date_of_joining", "basic_salary", "invoice_number", "bill_number", "invoice_id", "bill_id",
+            "po_number", "document_reference", "reference_numbers", "document_type", "target_status",
+            "item_description", "description", "item_quantity", "quantity",
 
         ):
 
             if prefill_entities.get(_k) is not None:
-
+                if _k in ("document_type", "target_status") and _has_proc_ref and entities.get(_k):
+                    continue
                 entities[_k] = prefill_entities[_k]
 
     if intent in ("create_account", "create_customer", "create_supplier", "create_product", "create_service", "create_employee", "create_project"):
@@ -2517,6 +2626,9 @@ def plan(
 
                 continue
 
+            if _pk in ("document_type", "target_status") and _has_proc_ref and entities.get(_pk):
+                continue
+
             entities[_pk] = _pv
 
     # 2c. NATURE FROM THE USER'S OWN WORDS (deterministic, typo-tolerant).
@@ -2535,7 +2647,10 @@ def plan(
 
     #     (which is why this sits BEFORE the preference block below).
 
-    if not entities.get("transaction_nature"):
+    if not entities.get("transaction_nature") and intent not in (
+        "update_document_status",
+        "update_purchase_order_status",
+    ):
 
         _nature_text = " ".join(
 
@@ -8155,7 +8270,12 @@ def _tools_for_intent(intent: str) -> List[str]:
 
         "run_payroll": ["search_employee", "get_employee", "list_bank_accounts", "search_account", "run_payroll", "pay_employee_salary"],
 
-        "update_document_status": ["update_document_status"],
+        "update_document_status": [
+            "update_document_status", "get_purchase_order", "get_purchase_bill",
+            "get_invoice", "get_quotation", "get_supplier", "get_customer",
+        ],
+
+        "update_purchase_order_status": ["update_document_status", "get_purchase_order", "get_supplier"],
 
         "get_inventory_status": ["get_inventory_status", "search_product"],
 

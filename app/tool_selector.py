@@ -55,6 +55,7 @@ _INTENT_TOOLS: dict[str, set[str]] = {
     },
     "update_document_status": {
         "update_document_status", "get_invoice", "get_purchase_bill", "get_purchase_order",
+        "get_quotation", "get_supplier", "get_customer",
     },
     "record_cash_sale": {"create_customer", "record_cash_sale"},
     "record_credit_sale": {

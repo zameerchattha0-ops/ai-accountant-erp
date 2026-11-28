@@ -19,16 +19,29 @@ export default function IntentProgressionTracker({ progression, className }: Pro
   const isCompleted = status === "completed";
   const isReviewing = status === "reviewing";
   const isClarifying = status === "clarifying" || (!isCompleted && !isReviewing);
-  const isNonPostingOrder = [
-    "create_purchase_order",
+  const isStatusUpdate = [
+    "update_document_status",
     "update_purchase_order_status",
-    "create_quotation",
-    "create_sales_order",
   ].includes((intent ?? "").toLowerCase());
+  const isNonPostingOrder =
+    [
+      "create_purchase_order",
+      "update_purchase_order_status",
+      "create_quotation",
+      "create_sales_order",
+    ].includes((intent ?? "").toLowerCase()) ||
+    Boolean(
+      active_reasoning?.toLowerCase().includes("non-posting") ||
+        active_reasoning?.toLowerCase().includes("lifecycle status")
+    );
 
   const statusBadge = isCompleted
     ? {
-        label: isNonPostingOrder ? "Order Recorded" : "Posted & Reconciled",
+        label: isStatusUpdate
+          ? "Status Updated"
+          : isNonPostingOrder
+          ? "Order Recorded"
+          : "Posted & Reconciled",
         className: "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800",
         icon: Check,
       }

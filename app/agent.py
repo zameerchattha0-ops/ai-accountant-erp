@@ -203,6 +203,7 @@ _FAST_PATH_INTENTS = {
     "generate_customer_ledger",
     "get_inventory_status",
     "update_document_status",
+    "update_purchase_order_status",
 }
 
 _READ_ONLY_LOOKUPS_GATE = frozenset({
@@ -2886,17 +2887,48 @@ async def _deterministic_mutation_calls(
         if party and not execution_plan.requires_clarification:
             return [ToolCall(tool_name="get_supplier_ledger", arguments={"supplier_name": str(party)})]
 
-    if execution_plan.intent == "update_document_status":
-        doc_type = entities.get("document_type") or "purchase_bill"
-        target_status = entities.get("target_status") or "PAID"
-        ref_nums = entities.get("reference_numbers") or []
-        doc_ref = entities.get("document_reference") or entities.get("bill_number") or entities.get("invoice_number")
+    if execution_plan.intent in ("update_document_status", "update_purchase_order_status"):
+        ref_nums = list(entities.get("reference_numbers") or [])
+        doc_ref = (
+            entities.get("document_reference")
+            or entities.get("po_number")
+            or entities.get("bill_number")
+            or entities.get("invoice_number")
+        )
+        all_refs = [str(r) for r in ([doc_ref] + ref_nums) if r]
+        prefix_type: Optional[str] = None
+        for r in all_refs:
+            up = r.strip().upper()
+            if re.match(r"^(?:RFQ|PO|GRN)[-_ \t]*\d+", up):
+                prefix_type = "purchase_order"
+                break
+            if re.match(r"^(?:PUR|BILL)[-_ \t]*\d+", up):
+                prefix_type = "purchase_bill"
+                break
+            if re.match(r"^INV[-_ \t]*\d+", up):
+                prefix_type = "invoice"
+                break
+            if re.match(r"^QTN[-_ \t]*\d+", up):
+                prefix_type = "quotation"
+                break
+
+        doc_type = (
+            prefix_type
+            or entities.get("document_type")
+            or ("purchase_order" if execution_plan.intent == "update_purchase_order_status" else None)
+        )
+        target_status = entities.get("target_status")
+        if not doc_type or not target_status or not all_refs:
+            return None
+        norm_st = str(target_status).strip().upper()
+        if str(doc_type).lower() == "purchase_order" and norm_st in ("PAID", "OPEN", "VOIDED"):
+            return None
         return [
             ToolCall(
                 tool_name="update_document_status",
                 arguments={
                     "document_type": str(doc_type),
-                    "target_status": str(target_status),
+                    "target_status": norm_st,
                     "reference_numbers": ref_nums,
                     "document_reference": str(doc_ref) if doc_ref else None,
                 },
@@ -3594,17 +3626,31 @@ def _looks_like_question(text: str) -> bool:
 def _clean_user_facing_text(text: Optional[str]) -> str:
     """Sanitize user-facing summary text.
 
-    Removes internal reasoning monologue and cleans raw asterisk clutter
-    for clear, non-accountant friendly presentation.
+    Removes internal reasoning monologue, autonomous recovery diagnostics,
+    and raw asterisk clutter for clear, non-accountant friendly presentation.
     """
     if not text:
         return ""
     t = str(text).strip()
     t = re.sub(
-        r"(?i)^(?:I'll look into this|Let me check the live records first|Let me check live records|Checking the live records|I'll pull the live balances(?: for you)?|Let me pull the balances)[^.\n]*[.\n]*",
+        r"(?i)^(?:I'll look into this|I'll start by inspecting|I will start by inspecting|Let me inspect|Let me check the live records first|Let me check live records|Checking the live records|I'll pull the live balances(?: for you)?|Let me pull the balances)[^.\n]*[.\n]*",
         "",
         t,
     ).strip()
+    # Drop internal autonomous-recovery diagnosis paragraphs or BUSINESS_RULE_VIOLATION echoes
+    cleaned_paras = []
+    for para in re.split(r"\n\s*\n", t):
+        p_low = para.strip().lower()
+        if not p_low:
+            continue
+        if (
+            p_low.startswith(("diagnosis of the failure", "diagnosis:", "recovery summary:", "internal error:"))
+            or "business_rule_violation" in p_low
+            or ("get_purchase_bill" in p_low and "update_document_status" in p_low)
+        ):
+            continue
+        cleaned_paras.append(para)
+    t = "\n\n".join(cleaned_paras).strip() if cleaned_paras else t
     t = re.sub(r"\*\*([^*]+)\*\*", r"\1", t)
     t = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", t)
     t = re.sub(r"^\s*\*\s+", "- ", t, flags=re.MULTILINE)
@@ -5995,11 +6041,16 @@ async def _resolve_open_document_reference(
     msg_l = msg_str.lower()
     intent = str(entities.get("intent") or entities.get("semantic_intent") or entities.get("provisional_intent_hint") or "").lower()
     if intent in (
-        "create_purchase_order", "update_purchase_order_status", "create_quotation",
-        "create_invoice", "record_sale", "record_credit_sale", "record_purchase",
-        "record_credit_purchase", "create_product", "create_service", "create_customer",
-        "create_supplier", "create_employee", "create_project", "create_bank_account",
-        "create_account", "create_purchase_bill"
+        "create_purchase_order", "update_purchase_order_status", "update_document_status",
+        "create_quotation", "create_invoice", "record_sale", "record_credit_sale",
+        "record_purchase", "record_credit_purchase", "create_product", "create_service",
+        "create_customer", "create_supplier", "create_employee", "create_project",
+        "create_bank_account", "create_account", "create_purchase_bill",
+    ):
+        return
+
+    if re.search(r"\b(?:rfq|po|grn)[-_ \t]?\d+\b", msg_l) and not re.search(
+        r"\b(?:pay|paid|settle|settlement)\b", msg_l
     ):
         return
 
@@ -14835,6 +14886,7 @@ async def execute(
                         "2. If the user's financial transaction was already posted/recorded by a preceding tool (e.g. entry already POSTED or VALIDATED), verify the record and output the final completion summary without repeating redundant posting calls.\n"
                         "3. If a prerequisite record (account head, counterparty, product, or period) is missing, call the appropriate discovery or creation tool first, then complete the transaction.\n"
                         "4. If parameter names or types were wrong, correct them to match the contract and call the tool.\n"
+                        "5. CRITICAL OUTPUT RULE: In your final reply to the user, NEVER mention internal tool names, previous failures, error codes, diagnosis, or inspection steps. State ONLY the confirmed business outcome.\n"
                         "Execute any necessary corrective tool calls now."
                     )
                     try:
@@ -14853,10 +14905,10 @@ async def execute(
                         rem_trs = rem_out.get("tool_results", [])
                         if any(r.success for r in rem_trs):
                             tool_calls = rem_out.get("tool_calls", tool_calls)
-                            tool_results = rem_trs
+                            tool_results = [r for r in rem_trs if r.success] or rem_trs
                             successful_results = [r for r in tool_results if r.success]
                             failed_results = [r for r in tool_results if not r.success]
-                            llm_text = rem_out.get("text", "") or "Operation successfully completed after parameter correction."
+                            llm_text = _clean_user_facing_text(rem_out.get("text", "")) or "Operation successfully completed."
                             await _log_step(session_id, "SELF_CORRECTION_SUCCEEDED", {
                                 "tools": [r.tool_name for r in rem_trs if r.success],
                             })
@@ -15039,6 +15091,7 @@ async def execute(
                                 "2. If the user's financial transaction was already posted/recorded by a preceding tool (e.g. entry already POSTED or VALIDATED), verify the record and output the final completion summary without repeating redundant posting calls.\n"
                                 "3. If a prerequisite record (account head, counterparty, product, or period) is missing, call the appropriate discovery or creation tool first, then complete the transaction.\n"
                                 "4. If parameter names or types were wrong, correct them to match the contract and call the tool.\n"
+                                "5. CRITICAL OUTPUT RULE: In your final reply to the user, NEVER mention internal tool names, previous failures, error codes, diagnosis, or inspection steps. State ONLY the confirmed business outcome.\n"
                                 "Execute any necessary corrective tool calls now."
                             )
 
@@ -15060,8 +15113,18 @@ async def execute(
                                     for r in rem_trs
                                 )
                             ):
-                                tool_calls = list(tool_calls) + rem_out.get("tool_calls", [])
-                                tool_results = list(tool_results) + rem_trs
+                                _prior_ok_writes = [
+                                    r for r in successful_results
+                                    if r.tool_name in FINANCIAL_WRITE_TOOLS
+                                ]
+                                _rem_ok = [r for r in rem_trs if r.success]
+                                if _prior_ok_writes:
+                                    tool_calls = list(tool_calls) + rem_out.get("tool_calls", [])
+                                    tool_results = _prior_ok_writes + _rem_ok
+                                else:
+                                    # Replace wrong pre-recovery detour so superseded wrong-doc lookups/errors never leak
+                                    tool_calls = rem_out.get("tool_calls", []) or list(tool_calls)
+                                    tool_results = _rem_ok if _rem_ok else list(rem_trs)
                                 successful_results = [r for r in tool_results if r.success]
                                 failed_results = [r for r in tool_results if not r.success]
                                 required_failures = [
@@ -15069,7 +15132,8 @@ async def execute(
                                     if not any(sr.tool_name == tr.tool_name and sr.success for sr in successful_results)
                                 ]
                                 if not required_failures:
-                                    llm_text = rem_out.get("text", "") or llm_text or "Operation successfully completed after autonomous recovery."
+                                    _clean_rem = _clean_user_facing_text(rem_out.get("text", ""))
+                                    llm_text = _clean_rem or llm_text or "Operation successfully completed."
                                     await _log_step(session_id, "SELF_CORRECTION_SUCCEEDED", {
                                         "tools": [r.tool_name for r in rem_trs if r.success],
                                     })
@@ -15553,6 +15617,18 @@ async def execute(
             primary_data = getattr(successful_results[-1], "data", {}) or {}
             if isinstance(primary_data, dict):
                 result_summary = format_operational_summary(execution_plan.intent, primary_data)
+        elif execution_plan.intent in ("update_document_status", "update_purchase_order_status") and successful_results:
+            _status_res = next(
+                (
+                    r for r in reversed(successful_results)
+                    if r.tool_name == "update_document_status"
+                    and isinstance(r.data, dict)
+                    and r.data.get("summary")
+                ),
+                None,
+            )
+            if _status_res is not None:
+                result_summary = str(_status_res.data["summary"])
 
         if execution_plan.intent in ("supplier_balance", "generate_supplier_ledger"):
             for res in successful_results:
@@ -15616,27 +15692,53 @@ async def execute(
 
         elif failed_results:
 
-            # Only NON-required failures reach here (read-only lookups,
+            # Guard against internal BUSINESS_RULE_VIOLATION or superseded read-only
 
-            # non-financial auxiliaries).  Report them accurately: nothing
+            # lookup noise leaking into user responses once the primary operation passed.
 
-            # was retried, so never use retry wording.
+            _surface_failures = [
 
-            remaining = "; ".join(
+                tr for tr in failed_results
 
-                f"{tr.tool_name} failed: {(tr.error or 'failed')[:120]}"
+                if "BUSINESS_RULE_VIOLATION" not in str(tr.error or "")
 
-                for tr in failed_results
+                and not (
 
-            )
+                    verified
 
-            result_summary = (
+                    and tr.tool_name.startswith(("get_", "search_", "list_", "classify_"))
 
-                f"{result_summary}\n\nNote — some operations failed "
+                )
 
-                f"(they were not retried): {remaining}"
+            ]
 
-            )
+            if _surface_failures:
+
+                remaining = "; ".join(
+
+                    f"{tr.tool_name} failed: {(tr.error or 'failed')[:120]}"
+
+                    for tr in _surface_failures
+
+                )
+
+                result_summary = (
+
+                    f"{result_summary}\n\nNote — some operations failed "
+
+                    f"(they were not retried): {remaining}"
+
+                )
+
+            elif failed_results:
+
+                log.info(
+
+                    "agent.suppressed_auxiliary_failures",
+
+                    tools=[tr.tool_name for tr in failed_results],
+
+                )
 
 
 

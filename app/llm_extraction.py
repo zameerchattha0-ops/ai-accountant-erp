@@ -43,7 +43,7 @@ _AREAS = frozenset({
     "fixed_assets", "revenue", "receivables", "payables", "expenses",
     "purchases", "loans", "equity", "tax", "bank", "cash",
 })
-_DOC_REF_RE = re.compile(r"\b(?:INV|BILL|RCPT|PAY|PO|JV)[-/ \t]?\d{2,}\b", re.I)
+_DOC_REF_RE = re.compile(r"\b(?:INV|BILL|RCPT|PAY|PO|RFQ|GRN|PUR|QTN|JV)[-/ \t]?\d{2,}\b", re.I)
 
 _INSTRUCTION = """You are the PRIMARY intelligence and fact-extraction engine for an enterprise ERP AI agent. Analyze the user request, determine the exact canonical business intent, and extract all stated entities and parameters. Output STRICT JSON only matching this schema:
 {
@@ -86,7 +86,7 @@ RULES:
    - Personnel & Staff: create_employee (e.g. "record an employee", "add staff", "hire worker", "new employee"), list_employees, run_payroll
    - Sales & Invoicing: record_sale, record_cash_sale, record_credit_sale, create_invoice, create_quotation, convert_quotation (NOTE: if payment terms are unspecified, choose generic record_sale; NEVER assume cash or credit)
    - Purchases & Bills: record_purchase, record_cash_purchase, record_credit_purchase, create_purchase_bill (NOTE: if payment terms are unspecified, choose generic record_purchase; NEVER assume cash or credit)
-   - Procurement & Orders: create_purchase_order (e.g. "create PO", "issue PO", "new PO for [supplier]", "RFQ", "purchase order for goods"), update_purchase_order_status (e.g. "issue PO RFQ-000001", "approve PO", "cancel PO")
+   - Procurement & Orders: create_purchase_order (for NEW requests only: e.g. "create PO", "new PO for [supplier]", "create RFQ for [supplier]"), update_document_status (for advancing or updating an EXISTING referenced document: e.g. "We have sent RFQ-000005 as a PO to the supplier" -> document_type="purchase_order", target_status="ORDERED", document_reference="RFQ-000005"; "We have received the items of PO-000002" -> document_type="purchase_order", target_status="RECEIVED", document_reference="PO-000002"; "convert GRN-000001 to bill" -> document_type="purchase_order", target_status="BILLED", document_reference="GRN-000001"; "mark PUR-000005 as paid" -> document_type="purchase_bill", target_status="PAID", document_reference="PUR-000005")
    - Settlements & Cashflow: record_receipt (customer payments, receipts against invoice, e.g. "record payment receipt against invoice 12"), record_payment (supplier payments, payments against bill, e.g. "record payment against bill 5"), record_expense_payment, record_bank_transfer
    - Expenses: record_expense, list_expenses
    - Returns: create_credit_note (sales return), create_purchase_return (purchase return/debit note)
@@ -100,7 +100,7 @@ RULES:
 
 2. ENTITY & PARAMETER EXTRACTION:
    - Personnel: extract employee_name, date_of_joining (if stated, e.g. today or ISO date), basic_salary (if compensation amount stated).
-   - Invoices & Bills: extract invoice_number (e.g. "12", "INV-000012"), bill_number (e.g. "5", "PUR-000005").
+   - Invoices, Bills & Procurement Refs: extract invoice_number (e.g. "12", "INV-000012"), bill_number (e.g. "5", "PUR-000005"), document_reference (e.g. "RFQ-000005", "PO-000002", "GRN-000001", "PUR-000005"), document_type ("purchase_order" for RFQ/PO/GRN, "purchase_bill" for PUR/BILL, "invoice" for INV, "quotation" for QTN), target_status, and reference_numbers when multiple refs are named.
    - Parties vs Items: customer_name is who we sell to / receive from; supplier_name is who we buy from / pay to. Items/goods go in item_description.
    - Multi-item: extract each distinct product/service into line_items with description, quantity, unit_price, total_amount.
    - Intended use: Never guess whether goods/equipment are INVENTORY vs FIXED_ASSET vs CONSUMABLE unless explicitly stated by the user.
@@ -284,6 +284,7 @@ def _validate(payload: Any) -> Tuple[Dict[str, Any], List[str]]:
         "account_name", "account_code", "parent_account_name",
         "product_name", "service_name", "bank_name", "employee_name",
         "project_name", "template_name", "target_status", "document_type",
+        "po_number",
     ):
         v = payload.get(str_key)
         if v is not None and str(v).strip():
@@ -434,7 +435,7 @@ async def enrich_preliminary(
     # --- deterministic-first: regex wins, model fills gaps only ---
     for key in (
         "amount", "transaction_date", "payment_channel",
-        "document_reference", "invoice_number", "bill_number",
+        "document_reference", "invoice_number", "bill_number", "po_number",
     ):
         if key in clean and literals.get(key) is not None and literals.get(key) != clean[key]:
             reason = "amount_regex_mismatch" if key == "amount" else ("untraceable_date" if key == "transaction_date" else "deterministic_override")
@@ -446,6 +447,12 @@ async def enrich_preliminary(
                 llm=clean[key],
             )
         elif key in clean and literals.get(key) is None:
+            literals[key] = clean[key]
+            filled.append(key)
+
+    # Document lifecycle status fields from LLM extraction
+    for key in ("target_status", "document_type", "reference_numbers"):
+        if key in clean and clean[key] and not literals.get(key):
             literals[key] = clean[key]
             filled.append(key)
 

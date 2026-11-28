@@ -909,9 +909,31 @@ def build_intent_progression(
             qty_str = f" ({qty:g} units)" if isinstance(qty, (int, float)) and qty > 1 else ""
             facts.append({"label": "Description", "value": f"{str(item).strip()}{qty_str}"})
 
-    # 4. Classification / Nature
+    # 3b. Document Reference & Target Stage (for lifecycle status updates)
+    is_doc_status_workflow = str(intent or "").lower() in (
+        "update_document_status",
+        "update_purchase_order_status",
+    )
+    if is_doc_status_workflow:
+        doc_ref = (
+            ents.get("document_reference")
+            or ents.get("po_number")
+            or ents.get("bill_number")
+            or ents.get("invoice_number")
+        )
+        if not doc_ref and isinstance(ents.get("reference_numbers"), list) and ents["reference_numbers"]:
+            doc_ref = ", ".join(str(x) for x in ents["reference_numbers"][:3] if x)
+        if doc_ref:
+            facts.append({"label": "Document Ref", "value": str(doc_ref)})
+        tgt_st = ents.get("target_status")
+        if tgt_st:
+            facts.append({"label": "Target Stage", "value": str(tgt_st).upper()})
+
+    # 4. Classification / Nature (never emit expense/capex classification on pure document status updates)
     nature = ents.get("transaction_nature")
-    if isinstance(line_items, list) and len(line_items) > 1:
+    if is_doc_status_workflow:
+        pass
+    elif isinstance(line_items, list) and len(line_items) > 1:
         has_capex = any(
             str(li.get("nature") or "").upper() in ("FIXED_ASSET", "CAPEX")
             or "IAS 16" in str(li.get("ifrs_standard") or "").upper()
@@ -1000,11 +1022,14 @@ def build_intent_progression(
     is_non_posting_workflow = str(intent or "").lower() in (
         "create_purchase_order",
         "update_purchase_order_status",
+        "update_document_status",
         "create_quotation",
         "create_sales_order",
     )
     if custom_reasoning:
         reasoning = custom_reasoning
+    elif status == "completed" and is_doc_status_workflow:
+        reasoning = "Document lifecycle status updated cleanly with full procurement & audit traceability."
     elif status == "completed" and is_non_posting_workflow:
         reasoning = "Commercial workflow document recorded (non-posting — no General Ledger journal created yet)."
     elif status == "completed":

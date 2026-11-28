@@ -447,4 +447,175 @@ def test_intent_progression_non_posting_purchase_order_copy():
     assert "successfully posted to the general ledger" not in prog["active_reasoning"].lower()
 
 
+@pytest.mark.asyncio
+async def test_planner_reference_only_rfq_and_po_stage_transitions():
+    """Reference-only RFQ/PO/GRN lifecycle prompts must plan update_document_status accurately without bill hijacking."""
+    from app.planner import plan
+    from app.agent import _deterministic_mutation_calls, _resolve_open_document_reference
+
+    org_id = uuid.uuid4()
+
+    # Case 1: Sent RFQ as PO (even if LLM prefill suggested create_purchase_order)
+    p1 = plan(
+        "We have sent RFQ-000005 as a PO to the supplier",
+        prefill_entities={"provisional_intent_hint": "create_purchase_order"},
+    )
+    assert p1.intent == "update_document_status"
+    assert p1.extracted_entities.get("document_reference") == "RFQ-000005"
+    assert p1.extracted_entities.get("document_type") == "purchase_order"
+    assert p1.extracted_entities.get("target_status") == "ORDERED"
+    assert p1.missing_fields == []
+    assert p1.extracted_entities.get("transaction_nature") is None
+
+    calls1 = await _deterministic_mutation_calls(
+        organization_id=org_id, execution_plan=p1, classification=None
+    )
+    assert calls1 is not None and len(calls1) == 1
+    assert calls1[0].tool_name == "update_document_status"
+    assert calls1[0].arguments["document_type"] == "purchase_order"
+    assert calls1[0].arguments["target_status"] == "ORDERED"
+    assert calls1[0].arguments["document_reference"] == "RFQ-000005"
+
+    # Case 2: Received items of PO (even if prefill suggested record_purchase / purchase_bill / PAID)
+    p2 = plan(
+        "We have received the items of PO-000002",
+        prefill_entities={
+            "semantic_intent": "record_purchase",
+            "document_type": "purchase_bill",
+            "target_status": "PAID",
+        },
+    )
+    assert p2.intent == "update_document_status"
+    assert p2.extracted_entities.get("document_reference") == "PO-000002"
+    assert p2.extracted_entities.get("document_type") == "purchase_order"
+    assert p2.extracted_entities.get("target_status") == "RECEIVED"
+    assert p2.missing_fields == []
+
+    calls2 = await _deterministic_mutation_calls(
+        organization_id=org_id, execution_plan=p2, classification=None
+    )
+    assert calls2 is not None and len(calls2) == 1
+    assert calls2[0].tool_name == "update_document_status"
+    assert calls2[0].arguments["document_type"] == "purchase_order"
+    assert calls2[0].arguments["target_status"] == "RECEIVED"
+    assert calls2[0].arguments["document_reference"] == "PO-000002"
+
+    # Case 3: GRN to Purchase Bill
+    p3 = plan("Convert GRN-000001 to purchase bill")
+    assert p3.intent == "update_document_status"
+    assert p3.extracted_entities.get("document_type") == "purchase_order"
+    assert p3.extracted_entities.get("target_status") == "BILLED"
+    assert p3.extracted_entities.get("document_reference") == "GRN-000001"
+
+    # Ensure open-doc settlement resolver never runs against reference-only PO/RFQ updates
+    po_ents = {
+        "user_message": "We have received the items of PO-000002",
+        "intent": "update_document_status",
+        "document_reference": "PO-000002",
+    }
+    await _resolve_open_document_reference(org_id, po_ents)
+    assert po_ents.get("bill_id") is None
+
+
+@pytest.mark.asyncio
+async def test_update_document_status_cross_prefix_safety_and_entity_contract():
+    """RFQ/PO prefixes never resolve against purchase_bills; PO promotions build clean affected_entities & dates."""
+    from app.entity_contract import build_affected_entities
+    from app.agent_post_execution import extract_recorded_date
+
+    org_id = uuid.uuid4()
+    po_id = uuid.uuid4()
+    grn_id = uuid.uuid4()
+    supp_id = uuid.uuid4()
+
+    mock_fetch_many = AsyncMock(return_value=[])
+    mock_update_one = AsyncMock()
+    with patch("app.tools.document_status_tools.fetch_many", new=mock_fetch_many), \
+         patch("app.tools.document_status_tools.update_one", new=mock_update_one):
+        blocked = await update_document_status(
+            org_id,
+            document_type="purchase_bill",
+            target_status="PAID",
+            document_reference="RFQ-000005",
+        )
+        assert blocked.success is False
+        assert "Prefix mismatch" in (blocked.error or "")
+        mock_update_one.assert_not_awaited()
+        mock_fetch_many.assert_not_awaited()
+
+    mock_po = {
+        "id": str(po_id),
+        "po_number": "PO-000002",
+        "status": "ORDERED",
+        "supplier_id": str(supp_id),
+        "order_date": "2026-11-28",
+        "total": 30000.0,
+    }
+    promoted_grn = {
+        "id": str(grn_id),
+        "po_number": "GRN-000002",
+        "status": "RECEIVED",
+        "order_date": "2026-11-29",
+        "total": 30000.0,
+    }
+    with patch("app.tools.document_status_tools.fetch_many", new=AsyncMock(return_value=[mock_po])), \
+         patch("app.tools.document_status_tools._resolve_party_name", new=AsyncMock(return_value="Tech Depot")), \
+         patch("app.services.purchase_order_service.transition_order_status", new=AsyncMock(return_value=promoted_grn)):
+        res = await update_document_status(
+            org_id,
+            document_type="purchase_order",
+            target_status="RECEIVED",
+            document_reference="PO-000002",
+        )
+        assert res.success is True
+        assert res.data["document_date"] == "2026-11-29"
+        affected = build_affected_entities([res])
+        assert affected == [
+            {
+                "type": "purchase_order",
+                "action": "updated",
+                "id": str(grn_id),
+                "name": "Tech Depot",
+                "number": "GRN-000002",
+                "total": 30000.0,
+            }
+        ]
+        rec_date, _ = extract_recorded_date([res])
+        assert rec_date == "2026-11-29"
+
+
+def test_response_hygiene_and_status_update_intent_progression():
+    """CoT/diagnosis must be stripped from user summaries and update_document_status progression must omit GL posting/Opex."""
+    from app.agent import _clean_user_facing_text
+    from app.conversational_manager import build_intent_progression
+
+    raw = (
+        "I'll start by inspecting PO-000002 to diagnose the error.\n\n"
+        "Diagnosis of the failure: get_purchase_bill failed with BUSINESS_RULE_VIOLATION.\n\n"
+        "Updated **PO-000002** to **GRN-000002** (`RECEIVED`)."
+    )
+    cleaned = _clean_user_facing_text(raw)
+    assert "inspecting" not in cleaned.lower()
+    assert "diagnosis" not in cleaned.lower()
+    assert "business_rule_violation" not in cleaned.lower()
+    assert "PO-000002" in cleaned and "GRN-000002" in cleaned
+
+    prog = build_intent_progression(
+        intent="update_document_status",
+        entities={
+            "document_reference": "PO-000002",
+            "target_status": "RECEIVED",
+            "transaction_nature": "OPERATING_EXPENSE",
+        },
+        missing_fields=[],
+        status="completed",
+    )
+    labels = {f["label"]: f["value"] for f in prog["verified_facts"]}
+    assert "Classification" not in labels
+    assert labels["Document Ref"] == "PO-000002"
+    assert labels["Target Stage"] == "RECEIVED"
+    assert "lifecycle status" in prog["active_reasoning"].lower()
+    assert "general ledger" not in prog["active_reasoning"].lower()
+
+
 

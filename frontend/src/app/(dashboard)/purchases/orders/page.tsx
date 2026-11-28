@@ -28,10 +28,14 @@ import {
   purchaseOrderStatusUpdate,
   catalogueList,
   type PurchaseOrder,
-  type PurchaseOrderChainNode,
   type PurchaseOrderItem,
   type CatalogueItem,
 } from "@/lib/api/client";
+import {
+  filterPurchaseOrdersForTab,
+  isOriginatingRfq,
+  resolveRfqCurrentStage,
+} from "@/lib/utils/procurementStages";
 
 const inputCls =
   "w-full px-3 py-2 rounded-xl bg-bg-primary border border-border-default text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-ai-100 focus:border-ai-300 transition-colors";
@@ -154,49 +158,33 @@ export default function PurchaseOrdersPage() {
   }, []);
 
   const jumpToStageDoc = useCallback(
-    async (stage: string, docNumber: string, docId?: string) => {
+    async (stage: string, docNumber: string, docId?: string, openModal = false) => {
       if (STAGE_TABS.some((t) => t.key === stage.toUpperCase())) {
         setStatusFilter(stage.toUpperCase());
       }
       setSearch(docNumber);
-      const match = (orders || []).find(
-        (o) => (docId && o.id === docId) || o.po_number === docNumber
-      );
-      if (match) {
-        await openDocumentModal(match);
+      if (openModal) {
+        const match = (orders || []).find(
+          (o) => (docId && o.id === docId) || o.po_number === docNumber
+        );
+        if (match) {
+          await openDocumentModal(match);
+        }
       }
     },
     [orders, openDocumentModal]
   );
 
-  const filteredOrders = useMemo(() => {
-    if (!orders) return [];
-    const byTab =
-      statusFilter === "ALL"
-        ? orders
-        : orders.filter((o) => String(o.status || "").toUpperCase() === statusFilter);
-    if (!search.trim()) return byTab;
-    const q = search.trim().toLowerCase();
-    return byTab.filter((o) => {
-      const chainText = (o.chain || []).map((c) => c.doc_number).join(" ").toLowerCase();
-      return (
-        o.po_number.toLowerCase().includes(q) ||
-        Boolean(o.supplier_name && o.supplier_name.toLowerCase().includes(q)) ||
-        Boolean(o.promoted_to_po_number && o.promoted_to_po_number.toLowerCase().includes(q)) ||
-        Boolean(o.promoted_to_bill_number && o.promoted_to_bill_number.toLowerCase().includes(q)) ||
-        Boolean(o.source_rfq_number && o.source_rfq_number.toLowerCase().includes(q)) ||
-        Boolean(o.source_po_number && o.source_po_number.toLowerCase().includes(q)) ||
-        Boolean(o.source_grn_number && o.source_grn_number.toLowerCase().includes(q)) ||
-        chainText.includes(q)
-      );
-    });
-  }, [orders, statusFilter, search]);
+  const filteredOrders = useMemo(
+    () => filterPurchaseOrdersForTab(orders, statusFilter, search),
+    [orders, statusFilter, search]
+  );
 
-  // Org-wide pipeline KPIs across open stage heads (promoted ancestors stay visible in tabs without 2x/3x counting)
+  // Org-wide pipeline KPIs across originating RFQs & open stage heads (zero double counting)
   const metrics = useMemo(() => {
     if (!orders) return { total: 0, rfq: 0, ordered: 0, received: 0, billed: 0, value: 0 };
     return {
-      total: orders.length,
+      total: orders.filter(isOriginatingRfq).length,
       rfq: orders.filter((o) => o.status === "RFQ" && !o.is_promoted).length,
       ordered: orders.filter((o) => o.status === "ORDERED" && !o.is_promoted).length,
       received: orders.filter((o) => o.status === "RECEIVED" && !o.is_promoted).length,
@@ -323,7 +311,7 @@ export default function PurchaseOrdersPage() {
     <div className="space-y-6">
       <PageHeader
         title="Purchase Orders & RFQs"
-        subtitle="Linked stage pipeline: RFQ (RFQ-#) → Confirmed PO (PO-#) → Goods Receipt Note (GRN-#) → Purchase Bill (PUR-#) with full backward provenance."
+        subtitle="Track RFQs from initial request through PO, goods receipt, and billing."
         actions={
           <button
             onClick={() => setModalOpen(true)}
@@ -375,7 +363,7 @@ export default function PurchaseOrdersPage() {
       {/* Metrics Banner */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="bg-bg-surface border border-border-default rounded-2xl p-4">
-          <p className="text-xs text-text-muted">Stage Documents</p>
+          <p className="text-xs text-text-muted">Total RFQs</p>
           <p className="text-2xl font-bold text-text-primary mt-1">{metrics.total}</p>
         </div>
         <div className="bg-bg-surface border border-blue-200/50 bg-blue-50/20 rounded-2xl p-4">
@@ -383,15 +371,15 @@ export default function PurchaseOrdersPage() {
           <p className="text-2xl font-bold text-blue-800 mt-1">{metrics.rfq}</p>
         </div>
         <div className="bg-bg-surface border border-purple-200/50 bg-purple-50/20 rounded-2xl p-4">
-          <p className="text-xs text-purple-700 font-medium">Inbound In-Flight (PO)</p>
+          <p className="text-xs text-purple-700 font-medium">Inbound (PO)</p>
           <p className="text-2xl font-bold text-purple-800 mt-1">{metrics.ordered}</p>
         </div>
         <div className="bg-bg-surface border border-emerald-200/50 bg-emerald-50/20 rounded-2xl p-4">
-          <p className="text-xs text-emerald-700 font-medium">Pending Billing (GRN)</p>
+          <p className="text-xs text-emerald-700 font-medium">Received (GRN)</p>
           <p className="text-2xl font-bold text-emerald-800 mt-1">{metrics.received}</p>
         </div>
         <div className="bg-bg-surface border border-border-default rounded-2xl p-4">
-          <p className="text-xs text-text-muted">Pipeline Valuation</p>
+          <p className="text-xs text-text-muted">Open Pipeline</p>
           <p className="text-2xl font-bold text-text-primary mt-1">{formatCurrency(metrics.value)}</p>
         </div>
       </div>
@@ -442,34 +430,40 @@ export default function PurchaseOrdersPage() {
       {/* Orders Table */}
       <div className="bg-bg-surface border border-border-default rounded-2xl overflow-hidden shadow-sm">
         {loading ? (
-          <TableSkeleton rows={5} cols={7} />
+          <TableSkeleton rows={5} cols={6} />
         ) : filteredOrders.length === 0 ? (
           <EmptyState
-            title="No procurement documents found"
-            hint="Create an RFQ or Purchase Order, or switch stages above."
+            title={statusFilter === "ALL" ? "No RFQs found" : "No procurement documents found"}
+            hint={
+              statusFilter === "ALL"
+                ? "Create an RFQ or switch to a stage tab above."
+                : "Create a document or switch stages above."
+            }
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border-subtle bg-bg-muted/50 text-xs font-medium text-text-muted uppercase tracking-wider">
-                  <th className="px-5 py-3.5">Document #</th>
+                  <th className="px-5 py-3.5">{statusFilter === "ALL" ? "RFQ #" : "Document #"}</th>
                   <th className="px-5 py-3.5">Supplier</th>
                   <th className="px-5 py-3.5">Date</th>
-                  <th className="px-5 py-3.5">Stage &amp; Traceability</th>
+                  <th className="px-5 py-3.5">{statusFilter === "ALL" ? "Current Stage" : "Stage"}</th>
                   <th className="px-5 py-3.5 text-right">Total</th>
-                  <th className="px-5 py-3.5 text-center">Lifecycle Action</th>
+                  <th className="px-5 py-3.5 text-center">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-subtle">
                 {filteredOrders.map((order) => {
-                  const upstreamNodes: PurchaseOrderChainNode[] = (order.chain || []).filter(
-                    (c) =>
-                      !c.is_current &&
-                      ((order.status === "ORDERED" && c.stage === "RFQ") ||
-                        (order.status === "RECEIVED" && (c.stage === "ORDERED" || c.stage === "RFQ")) ||
-                        (order.status === "BILLED" && c.stage !== "BILLED"))
-                  );
+                  const isAllStages = statusFilter === "ALL";
+                  const currentStage = isAllStages ? resolveRfqCurrentStage(order) : null;
+                  const upstreamOrigin =
+                    order.source_rfq_number && order.source_rfq_number !== order.po_number
+                      ? { stage: "RFQ", doc: order.source_rfq_number, id: order.source_rfq_id || undefined }
+                      : order.source_po_number && order.source_po_number !== order.po_number
+                      ? { stage: "ORDERED", doc: order.source_po_number, id: order.source_po_id || undefined }
+                      : null;
+
                   return (
                     <tr key={order.id} className="hover:bg-bg-muted/30 transition-colors">
                       <td className="px-5 py-3.5 font-medium text-text-primary">
@@ -482,7 +476,7 @@ export default function PurchaseOrdersPage() {
                         </button>
                         {order.record_type === "BILL" && order.bill_status && (
                           <div className="text-[10.5px] text-text-muted mt-0.5">
-                            Bill status: {order.bill_status}
+                            {order.bill_status}
                           </div>
                         )}
                       </td>
@@ -498,52 +492,87 @@ export default function PurchaseOrdersPage() {
                         )}
                       </td>
                       <td className="px-5 py-3.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <StatusBadge status={order.status} />
-                          {order.promoted_to_po_number && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                jumpToStageDoc(
-                                  order.promoted_to_status || (order.status === "RFQ" ? "ORDERED" : "RECEIVED"),
-                                  order.promoted_to_po_number!,
-                                  order.promoted_to_order_id || undefined
-                                )
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-ai-50 text-ai-700 border border-ai-200 hover:bg-ai-100 transition-colors"
-                              title={`Promoted to ${order.promoted_to_po_number}`}
-                            >
-                              <ArrowRight className="w-2.5 h-2.5" />
-                              {order.promoted_to_po_number}
-                            </button>
-                          )}
-                          {order.promoted_to_bill_number && (
-                            <Link
-                              href={`/purchases/bills?search=${encodeURIComponent(order.promoted_to_bill_number)}`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
-                              title={`Billed as ${order.promoted_to_bill_number}`}
-                            >
-                              <ArrowRight className="w-2.5 h-2.5" />
-                              {order.promoted_to_bill_number}
-                            </Link>
-                          )}
-                        </div>
-                        {upstreamNodes.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1 mt-1 text-[10.5px] text-text-muted">
-                            <span>Origin:</span>
-                            {[...upstreamNodes].reverse().map((node, idx) => (
-                              <span key={node.id} className="inline-flex items-center gap-1">
-                                {idx > 0 && <span>←</span>}
+                        {isAllStages && currentStage ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <StatusBadge status={currentStage.stage} />
+                            {currentStage.hasPromotedChild &&
+                              (currentStage.isBill ? (
+                                <Link
+                                  href={`/purchases/bills/${currentStage.latestDocId}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
+                                  title={`Open Purchase Bill ${currentStage.latestDocNumber}`}
+                                >
+                                  <ArrowRight className="w-3 h-3" />
+                                  {currentStage.latestDocNumber}
+                                </Link>
+                              ) : (
                                 <button
                                   type="button"
-                                  onClick={() => jumpToStageDoc(node.stage, node.doc_number, node.id)}
-                                  className="font-mono text-ai-600 hover:underline"
-                                  title={`Open originating ${STAGE_LABELS[node.stage] || node.stage} ${node.doc_number}`}
+                                  onClick={() =>
+                                    jumpToStageDoc(
+                                      currentStage.stage,
+                                      currentStage.latestDocNumber,
+                                      currentStage.latestDocId
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-ai-50 text-ai-700 border border-ai-200 hover:bg-ai-100 transition-colors"
+                                  title={`Open ${currentStage.latestDocNumber} in ${
+                                    STAGE_TABS.find((t) => t.key === currentStage.stage)?.label ||
+                                    currentStage.stage
+                                  }`}
                                 >
-                                  {node.doc_number}
+                                  <ArrowRight className="w-3 h-3" />
+                                  {currentStage.latestDocNumber}
                                 </button>
-                              </span>
-                            ))}
+                              ))}
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge status={order.status} />
+                              {order.promoted_to_po_number && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    jumpToStageDoc(
+                                      order.promoted_to_status ||
+                                        (order.status === "RFQ" ? "ORDERED" : "RECEIVED"),
+                                      order.promoted_to_po_number!,
+                                      order.promoted_to_order_id || undefined
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-ai-50 text-ai-700 border border-ai-200 hover:bg-ai-100 transition-colors"
+                                  title={`Promoted to ${order.promoted_to_po_number}`}
+                                >
+                                  <ArrowRight className="w-2.5 h-2.5" />
+                                  {order.promoted_to_po_number}
+                                </button>
+                              )}
+                              {order.promoted_to_bill_number && (
+                                <Link
+                                  href={`/purchases/bills/${order.promoted_to_bill_id || ""}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
+                                  title={`Billed as ${order.promoted_to_bill_number}`}
+                                >
+                                  <ArrowRight className="w-2.5 h-2.5" />
+                                  {order.promoted_to_bill_number}
+                                </Link>
+                              )}
+                            </div>
+                            {upstreamOrigin && (
+                              <div className="mt-1 text-[10.5px] text-text-muted">
+                                From{" "}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    jumpToStageDoc(upstreamOrigin.stage, upstreamOrigin.doc, upstreamOrigin.id, true)
+                                  }
+                                  className="font-mono text-ai-600 hover:underline"
+                                >
+                                  {upstreamOrigin.doc}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </td>
@@ -552,79 +581,138 @@ export default function PurchaseOrdersPage() {
                       </td>
                       <td className="px-5 py-3.5 text-center">
                         <div className="inline-flex items-center gap-1.5">
-                          {order.status === "RFQ" && !order.is_promoted && (
-                            <button
-                              disabled={rowBusy === order.id}
-                              onClick={() => handleStatusTransition(order, "ORDERED")}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 hover:bg-purple-100 text-xs font-medium transition-colors"
-                              title="Preserve RFQ and issue Purchase Order (PO-#)"
-                            >
-                              <Truck className="w-3 h-3" /> Issue PO
-                            </button>
+                          {isAllStages && currentStage ? (
+                            <>
+                              {currentStage.stage === "RFQ" && !order.is_promoted ? (
+                                <button
+                                  disabled={rowBusy === order.id}
+                                  onClick={() => handleStatusTransition(order, "ORDERED")}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 hover:bg-purple-100 text-xs font-medium transition-colors"
+                                  title="Preserve RFQ and issue Purchase Order (PO-#)"
+                                >
+                                  <Truck className="w-3 h-3" /> Issue PO
+                                </button>
+                              ) : currentStage.isBill ? (
+                                <Link
+                                  href={`/purchases/bills/${currentStage.latestDocId}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
+                                >
+                                  <ExternalLink className="w-3 h-3" /> {currentStage.ctaLabel}
+                                </Link>
+                              ) : currentStage.hasPromotedChild ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    jumpToStageDoc(
+                                      currentStage.stage,
+                                      currentStage.latestDocNumber,
+                                      currentStage.latestDocId
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg-muted text-text-secondary hover:text-ai-600 text-xs font-medium transition-colors"
+                                >
+                                  <ArrowRight className="w-3 h-3" /> {currentStage.ctaLabel}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openDocumentModal(order)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-bg-muted text-text-secondary hover:text-ai-600 text-xs font-medium transition-colors"
+                                >
+                                  View
+                                </button>
+                              )}
+                              {!order.is_promoted &&
+                                order.status !== "CANCELLED" &&
+                                order.status !== "BILLED" && (
+                                  <button
+                                    disabled={rowBusy === order.id}
+                                    onClick={() => handleStatusTransition(order, "CANCELLED")}
+                                    className="p-1 rounded-lg text-text-muted hover:text-error-600 hover:bg-error-50 text-xs transition-colors"
+                                    title="Cancel RFQ"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                            </>
+                          ) : (
+                            <>
+                              {order.status === "RFQ" && !order.is_promoted && (
+                                <button
+                                  disabled={rowBusy === order.id}
+                                  onClick={() => handleStatusTransition(order, "ORDERED")}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-50 text-purple-700 hover:bg-purple-100 text-xs font-medium transition-colors"
+                                  title="Preserve RFQ and issue Purchase Order (PO-#)"
+                                >
+                                  <Truck className="w-3 h-3" /> Issue PO
+                                </button>
+                              )}
+                              {order.status === "ORDERED" && !order.is_promoted && (
+                                <button
+                                  disabled={rowBusy === order.id}
+                                  onClick={() => handleStatusTransition(order, "RECEIVED")}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-medium transition-colors"
+                                  title="Preserve PO and issue Goods Received Note (GRN-#)"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Receive (GRN)
+                                </button>
+                              )}
+                              {order.status === "RECEIVED" && !order.is_promoted && (
+                                <button
+                                  disabled={rowBusy === order.id}
+                                  onClick={() => handleStatusTransition(order, "BILLED")}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
+                                  title="Preserve GRN and convert to Purchase Bill (PUR-#)"
+                                >
+                                  <FileText className="w-3 h-3" /> Convert to Bill
+                                </button>
+                              )}
+                              {order.is_promoted && order.promoted_to_bill_number && (
+                                <Link
+                                  href={`/purchases/bills/${order.promoted_to_bill_id || ""}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-bg-muted text-text-secondary hover:text-ai-600 text-xs font-medium transition-colors"
+                                >
+                                  <ExternalLink className="w-3 h-3" /> Open Bill
+                                </Link>
+                              )}
+                              {order.is_promoted && order.promoted_to_po_number && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    jumpToStageDoc(
+                                      order.promoted_to_status ||
+                                        (order.status === "RFQ" ? "ORDERED" : "RECEIVED"),
+                                      order.promoted_to_po_number!,
+                                      order.promoted_to_order_id || undefined
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-bg-muted text-text-secondary hover:text-ai-600 text-xs font-medium transition-colors"
+                                >
+                                  <ArrowRight className="w-3 h-3" /> View {order.promoted_to_po_number}
+                                </button>
+                              )}
+                              {order.record_type === "BILL" && (
+                                <Link
+                                  href={`/purchases/bills/${order.id}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
+                                >
+                                  <ExternalLink className="w-3 h-3" /> View Bill
+                                </Link>
+                              )}
+                              {!order.is_promoted &&
+                                order.status !== "CANCELLED" &&
+                                order.status !== "BILLED" && (
+                                  <button
+                                    disabled={rowBusy === order.id}
+                                    onClick={() => handleStatusTransition(order, "CANCELLED")}
+                                    className="p-1 rounded-lg text-text-muted hover:text-error-600 hover:bg-error-50 text-xs transition-colors"
+                                    title="Cancel stage document"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                            </>
                           )}
-                          {order.status === "ORDERED" && !order.is_promoted && (
-                            <button
-                              disabled={rowBusy === order.id}
-                              onClick={() => handleStatusTransition(order, "RECEIVED")}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-medium transition-colors"
-                              title="Preserve PO and issue Goods Received Note (GRN-#)"
-                            >
-                              <CheckCircle2 className="w-3 h-3" /> Receive (GRN)
-                            </button>
-                          )}
-                          {order.status === "RECEIVED" && !order.is_promoted && (
-                            <button
-                              disabled={rowBusy === order.id}
-                              onClick={() => handleStatusTransition(order, "BILLED")}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
-                              title="Preserve GRN and convert to Purchase Bill (PUR-#)"
-                            >
-                              <FileText className="w-3 h-3" /> Convert to Bill
-                            </button>
-                          )}
-                          {order.is_promoted && order.promoted_to_bill_number && (
-                            <Link
-                              href={`/purchases/bills?search=${encodeURIComponent(order.promoted_to_bill_number)}`}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-bg-muted text-text-secondary hover:text-ai-600 text-xs font-medium transition-colors"
-                            >
-                              <ExternalLink className="w-3 h-3" /> Open Bill
-                            </Link>
-                          )}
-                          {order.is_promoted && order.promoted_to_po_number && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                jumpToStageDoc(
-                                  order.promoted_to_status || (order.status === "RFQ" ? "ORDERED" : "RECEIVED"),
-                                  order.promoted_to_po_number!,
-                                  order.promoted_to_order_id || undefined
-                                )
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-bg-muted text-text-secondary hover:text-ai-600 text-xs font-medium transition-colors"
-                            >
-                              <ArrowRight className="w-3 h-3" /> View {order.promoted_to_po_number}
-                            </button>
-                          )}
-                          {order.record_type === "BILL" && (
-                            <Link
-                              href={`/purchases/bills/${order.id}`}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
-                            >
-                              <ExternalLink className="w-3 h-3" /> View Bill
-                            </Link>
-                          )}
-                          {!order.is_promoted &&
-                            order.status !== "CANCELLED" &&
-                            order.status !== "BILLED" && (
-                              <button
-                                disabled={rowBusy === order.id}
-                                onClick={() => handleStatusTransition(order, "CANCELLED")}
-                                className="p-1 rounded-lg text-text-muted hover:text-error-600 hover:bg-error-50 text-xs transition-colors"
-                                title="Cancel stage document"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            )}
                         </div>
                       </td>
                     </tr>
@@ -945,7 +1033,7 @@ export default function PurchaseOrdersPage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => jumpToStageDoc(node.stage, node.doc_number, node.id)}
+                          onClick={() => jumpToStageDoc(node.stage, node.doc_number, node.id, true)}
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
                             node.is_current
                               ? "bg-ai-50 border-ai-300 text-ai-800"

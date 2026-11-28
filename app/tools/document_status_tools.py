@@ -75,35 +75,68 @@ def normalize_doc_type(raw_type: str) -> str:
     return DOC_TYPE_ALIASES.get(cleaned, cleaned)
 
 
+_PREFIX_DOC_TYPE = {
+    "RFQ": "purchase_order",
+    "PO": "purchase_order",
+    "GRN": "purchase_order",
+    "PUR": "purchase_bill",
+    "BILL": "purchase_bill",
+    "INV": "invoice",
+    "QTN": "quotation",
+    "PRD": "product",
+}
+
+
+def _explicit_ref_doc_type(ref: str) -> Optional[str]:
+    clean = str(ref or "").strip().upper()
+    m = re.match(r"^([A-Z]+)[-_ \t]*\d+", clean)
+    if not m:
+        return None
+    return _PREFIX_DOC_TYPE.get(m.group(1))
+
+
 def normalize_reference(ref: str, doc_type: str) -> str:
     clean = str(ref).strip()
+    upper_clean = clean.upper()
     digits = re.findall(r"\d+", clean)
     num_str = digits[-1] if digits else clean
 
     if doc_type == "purchase_bill":
-        if clean.upper().startswith("PUR-"):
-            return clean.upper()
-        if digits:
+        m = re.match(r"^(PUR|BILL)[-_ \t]*(\d+)$", upper_clean)
+        if m:
+            return f"{m.group(1)}-{int(m.group(2)):06d}"
+        if upper_clean.startswith(("PUR-", "BILL-")):
+            return upper_clean
+        if digits and not _explicit_ref_doc_type(clean):
             return f"PUR-{int(num_str):06d}"
     elif doc_type == "invoice":
-        if clean.upper().startswith("INV-"):
-            return clean.upper()
-        if digits:
+        m = re.match(r"^(INV)[-_ \t]*(\d+)$", upper_clean)
+        if m:
+            return f"INV-{int(m.group(2)):06d}"
+        if upper_clean.startswith("INV-"):
+            return upper_clean
+        if digits and not _explicit_ref_doc_type(clean):
             return f"INV-{int(num_str):06d}"
     elif doc_type == "quotation":
-        if clean.upper().startswith("QTN-"):
-            return clean.upper()
-        if digits:
+        m = re.match(r"^(QTN)[-_ \t]*(\d+)$", upper_clean)
+        if m:
+            return f"QTN-{int(m.group(2)):06d}"
+        if upper_clean.startswith("QTN-"):
+            return upper_clean
+        if digits and not _explicit_ref_doc_type(clean):
             return f"QTN-{int(num_str):06d}"
     elif doc_type == "purchase_order":
-        if clean.upper().startswith("PO-") or clean.upper().startswith("RFQ-"):
-            return clean.upper()
-        if digits:
+        m = re.match(r"^(PO|RFQ|GRN)[-_ \t]*(\d+)$", upper_clean)
+        if m:
+            return f"{m.group(1)}-{int(m.group(2)):06d}"
+        if upper_clean.startswith(("PO-", "RFQ-", "GRN-")):
+            return upper_clean
+        if digits and not _explicit_ref_doc_type(clean):
             return f"PO-{int(num_str):06d}"
     elif doc_type == "product":
-        if clean.upper().startswith("PRD-"):
-            return clean.upper()
-        if digits:
+        if upper_clean.startswith("PRD-"):
+            return upper_clean
+        if digits and not _explicit_ref_doc_type(clean):
             return f"PRD-{int(num_str):06d}"
 
     return clean
@@ -128,11 +161,19 @@ async def update_document_status(
         )
 
     norm_target = str(target_status or "").strip().upper()
-    if norm_target == "PURCHASE_ORDER" or norm_target == "PO":
+    if norm_target in ("PURCHASE_ORDER", "PO"):
         norm_target = "ORDERED"
-    elif norm_target == "DEACTIVATE" or norm_target == "DISABLE":
+    elif norm_target in ("GRN", "GOODS_RECEIVED", "GOODS_RECEIPT"):
+        norm_target = "RECEIVED"
+    elif norm_target == "BILL" and norm_type == "purchase_order":
+        norm_target = "BILLED"
+    elif norm_target in ("CANCEL", "CANCELED"):
+        norm_target = "CANCELLED"
+    elif norm_target == "VOID":
+        norm_target = "VOIDED"
+    elif norm_target in ("DEACTIVATE", "DISABLE"):
         norm_target = "INACTIVE"
-    elif norm_target == "ACTIVATE" or norm_target == "ENABLE":
+    elif norm_target in ("ACTIVATE", "ENABLE"):
         norm_target = "ACTIVE"
 
     if norm_target not in VALID_STATUSES[norm_type]:
@@ -152,7 +193,7 @@ async def update_document_status(
         # Might be space or comma separated (e.g. "14 and 15" or "PUR-000014, PUR-000015")
         found = re.findall(r"[A-Za-z0-9\-_]+", str(document_reference))
         for item in found:
-            if item.lower() not in ("and", "or", "&", "to", "against", "bill", "invoice", "bills", "invoices", "po", "rfq"):
+            if item.lower() not in ("and", "or", "&", "to", "against", "bill", "invoice", "bills", "invoices", "po", "rfq", "grn"):
                 refs.append(item)
 
     if not refs:
@@ -184,6 +225,14 @@ async def update_document_status(
     table_name, col_num, base_url = table_map[norm_type]
 
     for raw_ref in unique_refs:
+        explicit_type = _explicit_ref_doc_type(raw_ref)
+        if explicit_type and explicit_type != norm_type:
+            failed_docs.append({
+                "reference": raw_ref,
+                "reason": f"Prefix mismatch: '{raw_ref}' belongs to document_type='{explicit_type}', not '{norm_type}'.",
+            })
+            continue
+
         norm_ref = normalize_reference(raw_ref, norm_type)
         # Search exact or ilike
         rows = await fetch_many(
@@ -191,11 +240,10 @@ async def update_document_status(
             filters={"organization_id": str(organization_id), col_num: norm_ref},
             limit=1,
         )
-        if not rows:
-            # Fallback search by pattern or digits
+        if not rows and not explicit_type:
+            # Fallback search by digits ONLY when caller gave no explicit incompatible prefix
             digits = re.findall(r"\d+", raw_ref)
             if digits:
-                num_pattern = f"%{digits[-1]}"
                 from app.database import search_ilike
                 rows = await search_ilike(
                     table_name,
@@ -279,15 +327,33 @@ async def update_document_status(
                     or result_doc.get("po_number")
                     or doc_ref
                 )
+                doc_date = str(
+                    result_doc.get("order_date")
+                    or (result_doc.get("created_bill") or {}).get("bill_date")
+                    or doc.get("order_date")
+                    or ""
+                )
+                stage_url = (
+                    f"/purchases/bills?search={promoted_ref}"
+                    if norm_target == "BILLED" and promoted_ref != doc_ref
+                    else (
+                        f"{base_url}?tab={norm_target}&doc={promoted_ref}"
+                        if promoted_ref != doc_ref
+                        else f"{base_url}#{promoted_ref}"
+                    )
+                )
                 party_name = await _resolve_party_name(organization_id, norm_type, doc)
                 updated_docs.append({
                     "id": str(result_doc.get("id") or doc["id"]),
                     "reference": f"{doc_ref} -> {promoted_ref}" if promoted_ref != doc_ref else doc_ref,
+                    "source_reference": doc_ref,
+                    "promoted_reference": promoted_ref,
                     "previous_status": curr_status,
                     "new_status": norm_target,
                     "total": float(result_doc.get("total") or doc.get("total") or 0.0),
+                    "date": doc_date,
                     "party_name": party_name,
-                    "url": f"{base_url}#{promoted_ref}",
+                    "url": stage_url,
                 })
                 continue
 
@@ -298,12 +364,20 @@ async def update_document_status(
             )
 
             party_name = await _resolve_party_name(organization_id, norm_type, doc)
+            doc_date = str(
+                doc.get("bill_date")
+                or doc.get("invoice_date")
+                or doc.get("quotation_date")
+                or doc.get("order_date")
+                or ""
+            )
             updated_docs.append({
                 "id": str(doc["id"]),
                 "reference": doc_ref,
                 "previous_status": curr_status,
                 "new_status": norm_target,
                 "total": float(doc.get("total") or doc.get("unit_price") or 0.0),
+                "date": doc_date,
                 "party_name": party_name,
                 "url": f"{base_url}#{doc_ref}",
             })
@@ -343,11 +417,13 @@ async def update_document_status(
         f"*Audit check verified. Actions available:* [{base_url.replace('/', ' ').title().strip()}]({base_url}) • *Undo supported.*"
     )
 
+    doc_date_first = next((d.get("date") for d in updated_docs if d.get("date")), None)
     audit_payload = {
         "summary": summary_md,
         "updated_count": len(updated_docs),
         "target_status": norm_target,
         "document_type": norm_type,
+        **({"document_date": doc_date_first} if doc_date_first else {}),
         "documents": updated_docs,
         "failed": failed_docs,
         "undo_available": True,

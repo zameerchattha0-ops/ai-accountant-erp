@@ -1,0 +1,152 @@
+import { describe, it, expect } from "vitest";
+import type { PurchaseOrder } from "@/lib/api/client";
+import {
+  filterPurchaseOrdersForTab,
+  isOriginatingRfq,
+  resolveRfqCurrentStage,
+} from "../procurementStages";
+
+function makeOrder(overrides: Partial<PurchaseOrder>): PurchaseOrder {
+  return {
+    id: "id-1",
+    organization_id: "org-1",
+    po_number: "RFQ-000001",
+    status: "RFQ",
+    order_date: "2026-11-28",
+    currency_code: "PKR",
+    subtotal: 30000,
+    tax_total: 0,
+    total: 30000,
+    created_at: "2026-11-28T10:00:00Z",
+    updated_at: "2026-11-28T10:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("procurementStages", () => {
+  const rfqPromotedToGrn = makeOrder({
+    id: "rfq-5",
+    po_number: "RFQ-000005",
+    status: "RFQ",
+    supplier_name: "Tech Depot",
+    is_promoted: true,
+    promoted_to_order_id: "po-2",
+    promoted_to_po_number: "PO-000002",
+    chain: [
+      { id: "rfq-5", doc_number: "RFQ-000005", stage: "RFQ", status: "RFQ", record_type: "ORDER", total: 30000, is_current: true },
+      { id: "po-2", doc_number: "PO-000002", stage: "ORDERED", status: "ORDERED", record_type: "ORDER", total: 30000 },
+      { id: "grn-2", doc_number: "GRN-000002", stage: "RECEIVED", status: "RECEIVED", record_type: "ORDER", total: 30000 },
+    ],
+  });
+
+  const po2 = makeOrder({
+    id: "po-2",
+    po_number: "PO-000002",
+    status: "ORDERED",
+    parent_order_id: "rfq-5",
+    source_rfq_id: "rfq-5",
+    supplier_name: "Tech Depot",
+    is_promoted: true,
+    promoted_to_order_id: "grn-2",
+    promoted_to_po_number: "GRN-000002",
+  });
+
+  const grn2 = makeOrder({
+    id: "grn-2",
+    po_number: "GRN-000002",
+    status: "RECEIVED",
+    parent_order_id: "po-2",
+    source_rfq_id: "rfq-5",
+    source_po_id: "po-2",
+    supplier_name: "Tech Depot",
+    is_promoted: false,
+  });
+
+  const rfqBilled = makeOrder({
+    id: "rfq-4",
+    po_number: "RFQ-000004",
+    status: "RFQ",
+    supplier_name: "ElectroMart",
+    is_promoted: true,
+    chain: [
+      { id: "rfq-4", doc_number: "RFQ-000004", stage: "RFQ", status: "RFQ", record_type: "ORDER", total: 36000, is_current: true },
+      { id: "po-1", doc_number: "PO-000001", stage: "ORDERED", status: "ORDERED", record_type: "ORDER", total: 36000 },
+      { id: "grn-1", doc_number: "GRN-000001", stage: "RECEIVED", status: "RECEIVED", record_type: "ORDER", total: 36000 },
+      { id: "bill-19", doc_number: "PUR-000019", stage: "BILLED", status: "DRAFT", record_type: "BILL", total: 36000 },
+    ],
+  });
+
+  const billProj = makeOrder({
+    id: "bill-19",
+    po_number: "PUR-000019",
+    record_type: "BILL",
+    status: "BILLED",
+    bill_status: "DRAFT",
+    source_rfq_id: "rfq-4",
+    supplier_name: "ElectroMart",
+  });
+
+  const legacyBilledRfq = makeOrder({
+    id: "rfq-3",
+    po_number: "RFQ-000003",
+    status: "BILLED",
+    supplier_name: "Global IT",
+    chain: [
+      { id: "rfq-3", doc_number: "RFQ-000003", stage: "BILLED", status: "BILLED", record_type: "ORDER", total: 25000, is_current: true },
+    ],
+  });
+
+  const allRows = [rfqPromotedToGrn, po2, grn2, rfqBilled, billProj, legacyBilledRfq];
+
+  it("shows ONLY originating RFQs on the ALL tab without flattened PO/GRN/PUR rows", () => {
+    expect(isOriginatingRfq(rfqPromotedToGrn)).toBe(true);
+    expect(isOriginatingRfq(po2)).toBe(false);
+    expect(isOriginatingRfq(grn2)).toBe(false);
+    expect(isOriginatingRfq(billProj)).toBe(false);
+    expect(isOriginatingRfq(legacyBilledRfq)).toBe(true);
+
+    const allTab = filterPurchaseOrdersForTab(allRows, "ALL", "");
+    expect(allTab.map((r) => r.po_number)).toEqual([
+      "RFQ-000005",
+      "RFQ-000004",
+      "RFQ-000003",
+    ]);
+  });
+
+  it("keeps stage-specific tabs showing their stage documents", () => {
+    expect(filterPurchaseOrdersForTab(allRows, "ORDERED", "").map((r) => r.po_number)).toEqual(["PO-000002"]);
+    expect(filterPurchaseOrdersForTab(allRows, "RECEIVED", "").map((r) => r.po_number)).toEqual(["GRN-000002"]);
+    expect(filterPurchaseOrdersForTab(allRows, "BILLED", "").map((r) => r.po_number)).toEqual(["PUR-000019", "RFQ-000003"]);
+  });
+
+  it("resolves current lifecycle stage and direct link along RFQ chain", () => {
+    const grnStage = resolveRfqCurrentStage(rfqPromotedToGrn);
+    expect(grnStage.stage).toBe("RECEIVED");
+    expect(grnStage.latestDocNumber).toBe("GRN-000002");
+    expect(grnStage.hasPromotedChild).toBe(true);
+    expect(grnStage.isBill).toBe(false);
+
+    const billedStage = resolveRfqCurrentStage(rfqBilled);
+    expect(billedStage.stage).toBe("BILLED");
+    expect(billedStage.latestDocNumber).toBe("PUR-000019");
+    expect(billedStage.hasPromotedChild).toBe(true);
+    expect(billedStage.isBill).toBe(true);
+
+    const openRfqStage = resolveRfqCurrentStage(makeOrder({ id: "rfq-6", po_number: "RFQ-000006", status: "RFQ" }));
+    expect(openRfqStage.stage).toBe("RFQ");
+    expect(openRfqStage.hasPromotedChild).toBe(false);
+
+    const cancelledStage = resolveRfqCurrentStage(
+      makeOrder({
+        id: "rfq-7",
+        po_number: "RFQ-000007",
+        status: "RFQ",
+        chain: [
+          { id: "rfq-7", doc_number: "RFQ-000007", stage: "RFQ", status: "RFQ", record_type: "ORDER", total: 1000 },
+          { id: "po-7", doc_number: "PO-000007", stage: "ORDERED", status: "CANCELLED", record_type: "ORDER", total: 1000 },
+        ],
+      })
+    );
+    expect(cancelledStage.stage).toBe("CANCELLED");
+  });
+});
