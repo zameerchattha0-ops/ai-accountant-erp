@@ -1046,6 +1046,8 @@ def build_intent_progression(
             reasons.append("Establishing IAS 16 asset useful life and depreciation policy.")
         if any(f in missing for f in ("payment_channel", "payment_method")):
             reasons.append("Checking Section 73 corporate banking channel compliance.")
+        if "payment_type" in missing:
+            reasons.append("Confirming settlement account (Bank / Cash / On Credit) before finalizing billing.")
         if any(f in missing for f in ("wht_certificate", "wht_status", "sales_tax_status")):
             reasons.append("Verifying FBR Section 153 withholding tax rate and ATL filer status.")
         if any(f in missing for f in ("supplier_name", "customer_name", "counterparty")):
@@ -1064,6 +1066,7 @@ def build_intent_progression(
             "transaction_nature": "Classification (Capex vs Opex)",
             "payment_channel": "Payment Channel (Bank vs Cash)",
             "payment_method": "Payment Method",
+            "payment_type": "Payment Method (Bank / Cash / On Credit)",
             "supplier_name": "Supplier / Vendor Name",
             "customer_name": "Customer Name",
             "amount": "Total Amount",

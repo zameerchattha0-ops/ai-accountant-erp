@@ -11,6 +11,10 @@ export interface RfqCurrentStageSummary {
   isBill: boolean;
   /** True when the thread has advanced beyond the initial RFQ document */
   hasPromotedChild: boolean;
+  /** Linked settlement payment number (PAY-#) when settled */
+  paymentDocNumber?: string | null;
+  /** Linked settlement payment ID */
+  paymentDocId?: string | null;
   /** Clean short label for the current-stage link */
   ctaLabel: string;
 }
@@ -34,8 +38,10 @@ export function isOriginatingRfq(order: PurchaseOrder): boolean {
  */
 export function resolveRfqCurrentStage(order: PurchaseOrder): RfqCurrentStageSummary {
   const chain: PurchaseOrderChainNode[] = Array.isArray(order.chain) ? order.chain : [];
+  const paymentNode = chain.find((n) => n.stage === "PAID" || n.record_type === "PAYMENT");
+  const docChain = chain.filter((n) => n.stage !== "PAID" && n.record_type !== "PAYMENT");
   const latest: PurchaseOrderChainNode | undefined =
-    chain.length > 0 ? chain[chain.length - 1] : undefined;
+    docChain.length > 0 ? docChain[docChain.length - 1] : undefined;
 
   if (latest) {
     const cancelled = String(latest.status || "").toUpperCase() === "CANCELLED";
@@ -53,6 +59,8 @@ export function resolveRfqCurrentStage(order: PurchaseOrder): RfqCurrentStageSum
       latestDocId: latest.id || order.id,
       isBill,
       hasPromotedChild,
+      paymentDocNumber: paymentNode?.doc_number || order.payment_number || null,
+      paymentDocId: paymentNode?.id || order.payment_id || null,
       ctaLabel: isBill
         ? `Open ${latest.doc_number}`
         : stage === "RECEIVED"
@@ -135,6 +143,8 @@ export function filterPurchaseOrdersForTab(
       Boolean(o.source_rfq_number && o.source_rfq_number.toLowerCase().includes(q)) ||
       Boolean(o.source_po_number && o.source_po_number.toLowerCase().includes(q)) ||
       Boolean(o.source_grn_number && o.source_grn_number.toLowerCase().includes(q)) ||
+      Boolean(o.accrual_bill_number && o.accrual_bill_number.toLowerCase().includes(q)) ||
+      Boolean(o.payment_number && o.payment_number.toLowerCase().includes(q)) ||
       chainText.includes(q)
     );
   });

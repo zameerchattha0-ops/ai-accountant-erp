@@ -922,9 +922,9 @@ export interface PurchaseOrderItem {
 export interface PurchaseOrderChainNode {
   id: string;
   doc_number: string;
-  stage: "RFQ" | "ORDERED" | "RECEIVED" | "BILLED";
+  stage: "RFQ" | "ORDERED" | "RECEIVED" | "BILLED" | "PAID";
   status: string;
-  record_type: "ORDER" | "BILL";
+  record_type: "ORDER" | "BILL" | "PAYMENT";
   order_date?: string | null;
   total: number;
   is_current?: boolean;
@@ -937,6 +937,15 @@ export interface PurchaseOrder {
   record_type?: "ORDER" | "BILL";
   bill_id?: string | null;
   bill_status?: string | null;
+  accrual_bill_id?: string | null;
+  accrual_bill_number?: string | null;
+  accrual_bill_status?: string | null;
+  accrual_journal_entry_id?: string | null;
+  payment_id?: string | null;
+  payment_number?: string | null;
+  payment_method?: string | null;
+  bank_account_id?: string | null;
+  cash_account_id?: string | null;
   supplier_id?: string | null;
   supplier_name?: string;
   supplier_email?: string;
@@ -973,6 +982,27 @@ export interface PurchaseOrder {
   updated_at: string;
 }
 
+export interface PurchaseOrderPaymentOptions {
+  bank_accounts: Array<{
+    id: string;
+    account_name: string;
+    bank_name: string;
+    account_number_masked?: string | null;
+    currency_code?: string;
+    is_default?: boolean;
+  }>;
+  cash_accounts: Array<{
+    id: string;
+    name: string;
+    currency_code?: string;
+  }>;
+  wht_rates?: Record<string, { rate: number; label: string; description?: string }>;
+}
+
+export async function purchaseOrderPaymentOptions(): Promise<PurchaseOrderPaymentOptions> {
+  return fetchApi<PurchaseOrderPaymentOptions>("/api/purchases/orders/payment-options");
+}
+
 export async function purchaseOrderList(
   status = "ALL",
   query = ""
@@ -996,15 +1026,32 @@ export async function purchaseOrderGet(
   return fetchApi<{ order: PurchaseOrder }>(`/api/purchases/orders/${orderId}`);
 }
 
+export interface PurchaseOrderStatusPayload {
+  payment_method?: string;
+  bank_account_id?: string | null;
+  cash_account_id?: string | null;
+  bank_name?: string | null;
+  payment_date?: string | null;
+  payment_reference?: string | null;
+  wht_rate_percent?: number | null;
+  wht_amount?: number | null;
+}
+
 export async function purchaseOrderStatusUpdate(
   orderId: string,
   status: string,
   autoReceiveStock = true,
-  autoCreateBill = false
+  autoCreateBill = false,
+  paymentOptions?: PurchaseOrderStatusPayload
 ): Promise<{ order: PurchaseOrder }> {
   return fetchApi<{ order: PurchaseOrder }>(`/api/purchases/orders/${orderId}/status`, {
     method: "POST",
-    body: JSON.stringify({ status, auto_receive_stock: autoReceiveStock, auto_create_bill: autoCreateBill }),
+    body: JSON.stringify({
+      status,
+      auto_receive_stock: autoReceiveStock,
+      auto_create_bill: autoCreateBill,
+      ...(paymentOptions || {}),
+    }),
   });
 }
 

@@ -618,4 +618,352 @@ def test_response_hygiene_and_status_update_intent_progression():
     assert "general ledger" not in prog["active_reasoning"].lower()
 
 
+@pytest.mark.asyncio
+async def test_grn_stock_accrual_tax_no_double_post_and_payment_settlement():
+    """PO -> GRN updates catalogue stock, creates OPEN PUR-# + posted JE (with Input Tax 1310);
+    GRN -> BILLED requires payment choice, reuses PUR-# (zero double-posting), records PAY-# + WHT, and builds 5-node chain."""
+    org_id = uuid.uuid4()
+    supp_id = uuid.uuid4()
+    prod_id = uuid.uuid4()
+    rfq_id = uuid.uuid4()
+    po_id = uuid.uuid4()
+    grn_id = uuid.uuid4()
+    bill_id = uuid.uuid4()
+    je_id = uuid.uuid4()
+    pay_id = uuid.uuid4()
+    bank_id = uuid.uuid4()
+    inv_acc_id = uuid.uuid4()
+    tax_acc_id = uuid.uuid4()
+    ap_acc_id = uuid.uuid4()
+
+    orders_store: dict = {}
+    items_store: dict = {}
+    bills_store: dict = {}
+    payments_store: dict = {}
+    allocs_store: list = []
+    products_store: dict = {
+        str(prod_id): {
+            "id": str(prod_id),
+            "organization_id": str(org_id),
+            "product_code": "PRD-000008",
+            "name": "Network Switch",
+            "is_stock_tracked": False,
+            "unit_price": 30000.0,
+            "cost_price": 20000.0,
+            "is_active": True,
+        }
+    }
+    product_patches: list = []
+    bill_create_calls: list = []
+    posted_jes: list = []
+    stock_receipts: list = []
+
+    counters = {"RFQ": 0, "PO": 0, "GRN": 0, "PUR": 0, "PAY": 0}
+
+    async def fake_gen_po(oid, prefix="PO", *, doc_type=None):
+        counters[prefix] += 1
+        return f"{prefix}-{counters[prefix]:06d}"
+
+    async def fake_po_insert(table, *, data):
+        if table == "purchase_orders":
+            oid = {"RFQ": str(rfq_id), "ORDERED": str(po_id), "RECEIVED": str(grn_id)}[data["status"]]
+            row = {"id": oid, **data, "created_at": f"2026-11-29T00:0{counters.get(data['status'], 0)}:00Z"}
+            orders_store[oid] = row
+            items_store[oid] = []
+            return dict(row)
+        if table == "purchase_order_items":
+            row = {"id": str(uuid.uuid4()), **data}
+            items_store[str(data["purchase_order_id"])].append(row)
+            return row
+        return {"id": str(uuid.uuid4()), **data}
+
+    async def fake_po_update(table, *, row_id, data, organization_id=None, filters=None):
+        if table == "purchase_orders" and str(row_id) in orders_store:
+            orders_store[str(row_id)].update(data)
+            return dict(orders_store[str(row_id)])
+        return {}
+
+    async def fake_svc_update(table, *, row_id, data, organization_id=None, filters=None):
+        if table == "purchase_order_items":
+            for it_list in items_store.values():
+                for it in it_list:
+                    if str(it.get("id")) == str(row_id):
+                        it.update(data)
+            return {}
+        if table == "products" and str(row_id) in products_store:
+            products_store[str(row_id)].update(data)
+            product_patches.append(dict(data))
+            return dict(products_store[str(row_id)])
+        return {}
+
+    async def fake_fetch_one(table, *, filters=None, select="*"):
+        fid = str((filters or {}).get("id") or "")
+        if table == "purchase_orders":
+            return dict(orders_store[fid]) if fid in orders_store else None
+        if table == "purchase_bills":
+            return dict(bills_store[fid]) if fid in bills_store else None
+        return None
+
+    async def fake_fetch_many(table, *, filters=None, select="*", order=None, limit=50):
+        if table == "purchase_orders":
+            return [dict(v) for v in orders_store.values()]
+        if table == "purchase_order_items":
+            return list(items_store.get(str((filters or {}).get("purchase_order_id")), []))
+        if table == "purchase_bills":
+            return [dict(v) for v in bills_store.values()]
+        if table == "purchase_bill_items":
+            return []
+        if table == "payments":
+            return [dict(v) for v in payments_store.values()]
+        if table == "payment_allocations":
+            return list(allocs_store)
+        if table == "products":
+            return [dict(v) for v in products_store.values()]
+        if table == "suppliers":
+            return [{"id": str(supp_id), "name": "Tech Depot", "email": "", "phone": ""}]
+        if table == "inventory_movements":
+            return []
+        return []
+
+    async def fake_create_bill(**kw):
+        bill_create_calls.append(dict(kw))
+        counters["PUR"] += 1
+        subtotal = sum(float(i["quantity"]) * float(i["unit_price"]) for i in kw.get("items") or [])
+        tax_tot = sum(float(i.get("tax_amount") or 0.0) for i in kw.get("items") or [])
+        bill = {
+            "id": str(bill_id),
+            "organization_id": str(org_id),
+            "bill_number": f"PUR-{counters['PUR']:06d}",
+            "supplier_id": str(kw["supplier_id"]),
+            "status": kw.get("status") or "DRAFT",
+            "bill_date": kw["bill_date"],
+            "subtotal": subtotal,
+            "tax_total": tax_tot,
+            "total": subtotal + tax_tot,
+            "amount_paid": 0.0,
+            "journal_entry_id": str(je_id),
+            "source_order_id": str(kw["source_order_id"]) if kw.get("source_order_id") else None,
+            "source_grn_id": str(kw["source_grn_id"]) if kw.get("source_grn_id") else None,
+            "source_po_id": str(kw["source_po_id"]) if kw.get("source_po_id") else None,
+            "source_rfq_id": str(kw["source_rfq_id"]) if kw.get("source_rfq_id") else None,
+            "created_at": "2026-11-29T00:05:00Z",
+        }
+        bills_store[str(bill_id)] = bill
+        return dict(bill)
+
+    async def fake_receive_stock(oid, *, product_id, quantity, unit_cost, **kw):
+        rec = {"id": str(uuid.uuid4()), "product_id": str(product_id), "quantity": quantity, "unit_cost": unit_cost}
+        stock_receipts.append(rec)
+        return rec
+
+    async def fake_supplier_payment(**kw):
+        counters["PAY"] += 1
+        pay = {
+            "id": str(pay_id),
+            "payment_number": f"PAY-{counters['PAY']:06d}",
+            "supplier_id": str(kw["supplier_id"]),
+            "amount": float(kw["amount"]),
+            "payment_method": kw["payment_method"],
+            "bank_account_id": str(kw.get("bank_account_id") or bank_id),
+            "payment_date": kw.get("payment_date") or "2026-11-29",
+            "status": "COMPLETED",
+            "journal_entry_id": str(uuid.uuid4()),
+            "wht_amount": round(float(kw["amount"]) * (float(kw.get("wht_rate_percent") or 0.0) / 100.0), 2),
+        }
+        payments_store[str(pay_id)] = pay
+        allocs_store.append({"id": str(uuid.uuid4()), "payment_id": str(pay_id), "bill_id": str(kw["bill_id"]), "amount_allocated": float(kw["amount"])})
+        bills_store[str(kw["bill_id"])]["status"] = "PAID"
+        bills_store[str(kw["bill_id"])]["amount_paid"] = float(kw["amount"])
+        return dict(pay)
+
+    with patch("app.repositories.purchase_order_repository.generate_po_number", side_effect=fake_gen_po), \
+         patch("app.repositories.purchase_order_repository.insert_one", side_effect=fake_po_insert), \
+         patch("app.repositories.purchase_order_repository.update_one", side_effect=fake_po_update), \
+         patch("app.repositories.purchase_order_repository.fetch_one", side_effect=fake_fetch_one), \
+         patch("app.repositories.purchase_order_repository.fetch_many", side_effect=fake_fetch_many), \
+         patch("app.services.purchase_order_service.fetch_many", side_effect=fake_fetch_many), \
+         patch("app.services.purchase_order_service.fetch_one", side_effect=fake_fetch_one), \
+         patch("app.services.purchase_order_service.update_one", side_effect=fake_svc_update), \
+         patch("app.services.supplier_service.get", new=AsyncMock(return_value={"id": str(supp_id), "name": "Tech Depot", "sales_tax_status": "UNREGISTERED"})), \
+         patch("app.services.tax_service.get_organization_tax_profile", new=AsyncMock(return_value={"is_sales_tax_registered": True})), \
+         patch("app.accounting_engine.ensure_inventory_account", new=AsyncMock(return_value={"id": str(inv_acc_id), "code": "1200", "name": "Inventory"})), \
+         patch("app.accounting_engine.ensure_tax_receivable_account", new=AsyncMock(return_value={"id": str(tax_acc_id), "code": "1310", "name": "Sales Tax Input Claimable"})), \
+         patch("app.services.party_ledger_service.resolve_supplier_payable_account", new=AsyncMock(return_value={"id": str(ap_acc_id), "code": "2011-0001", "name": "Tech Depot"})), \
+         patch("app.services.inventory_service.receive_stock", side_effect=fake_receive_stock), \
+         patch("app.services.purchase_service.create_purchase_bill", side_effect=fake_create_bill), \
+         patch("app.services.accounting_service.validate_journal", new=AsyncMock(return_value={})), \
+         patch("app.services.accounting_service.post_journal", new=AsyncMock(side_effect=lambda entry_id: posted_jes.append(str(entry_id)) or {})), \
+         patch("app.services.payment_service.record_supplier_payment", side_effect=fake_supplier_payment):
+
+        await purchase_order_service.create_order(
+            organization_id=org_id,
+            supplier_id=supp_id,
+            items=[{"description": "Network Switches", "quantity": 2, "unit_price": 25000.0, "tax_amount": 9000.0}],
+            status="RFQ",
+        )
+        await purchase_order_service.transition_order_status(org_id, order_id=rfq_id, new_status="ORDERED")
+        grn = await purchase_order_service.transition_order_status(org_id, order_id=po_id, new_status="RECEIVED")
+
+        # 1. Stock updated, product enabled for tracking + cost updated, OPEN bill + balanced accrual JE posted
+        assert len(stock_receipts) == 1
+        assert stock_receipts[0]["product_id"] == str(prod_id)
+        assert stock_receipts[0]["quantity"] == 2.0
+        assert stock_receipts[0]["unit_cost"] == 25000.0
+        assert products_store[str(prod_id)]["is_stock_tracked"] is True
+        assert products_store[str(prod_id)]["cost_price"] == 25000.0
+
+        assert len(bill_create_calls) == 1
+        assert bill_create_calls[0]["status"] == "OPEN"
+        j_lines = bill_create_calls[0]["journal"]["lines"]
+        debits = {l["account_id"]: l["debit"] for l in j_lines if l["debit"] > 0}
+        credits = {l["account_id"]: l["credit"] for l in j_lines if l["credit"] > 0}
+        assert debits == {str(inv_acc_id): 50000.0, str(tax_acc_id): 9000.0}
+        assert credits == {str(ap_acc_id): 59000.0}
+        assert posted_jes == [str(je_id)]
+
+        # GRN retains is_promoted=False and is NOT projected into BILLED tab yet
+        assert grn["accrual_bill_number"] == "PUR-000001"
+        assert grn["accrual_bill_status"] == "OPEN"
+        assert grn["is_promoted"] is False
+        assert not [r for r in await purchase_order_service.list_orders(org_id, status="BILLED")]
+
+        # 2. Mandatory payment gate refuses silent GRN -> BILLED
+        with pytest.raises(ValueError, match="Payment method is required"):
+            await purchase_order_service.transition_order_status(
+                org_id,
+                order_id=grn_id,
+                new_status="BILLED",
+                auto_create_bill=True,
+                require_payment_choice=True,
+            )
+
+        # 3. GRN -> BILLED with BANK_TRANSFER + WHT reuses PUR-000001 with zero double-posting & records PAY-000001
+        billed = await purchase_order_service.transition_order_status(
+            org_id,
+            order_id=grn_id,
+            new_status="BILLED",
+            auto_create_bill=True,
+            payment_method="BANK_TRANSFER",
+            bank_account_id=bank_id,
+            wht_rate_percent=5.0,
+            require_payment_choice=True,
+        )
+        assert len(bill_create_calls) == 1  # Zero duplicate bill!
+        assert billed["reused_accrual_bill"] is True
+        assert billed["created_payment"]["payment_number"] == "PAY-000001"
+        assert billed["created_bill"]["status"] == "PAID"
+        assert [n["doc_number"] for n in billed["chain"]] == [
+            "RFQ-000001", "PO-000001", "GRN-000001", "PUR-000001", "PAY-000001"
+        ]
+        assert billed["chain"][-1]["record_type"] == "PAYMENT"
+
+
+@pytest.mark.asyncio
+async def test_grn_zero_tax_credit_and_cancellation_reversal():
+    """Verify non-catalogue service zero-tax accrual + CREDIT keeps bill OPEN + GRN cancellation reverses JE/bill/stock."""
+    org_id = uuid.uuid4()
+    supp_id = uuid.uuid4()
+    prod_id = uuid.uuid4()
+    grn_id = uuid.uuid4()
+    bill_id = uuid.uuid4()
+    je_id = uuid.uuid4()
+
+    bill_updates: list = []
+    reversed_jes: list = []
+    issued_reversals: list = []
+
+    grn_order = {
+        "id": str(grn_id),
+        "organization_id": str(org_id),
+        "po_number": "GRN-000009",
+        "supplier_id": str(supp_id),
+        "status": "RECEIVED",
+        "order_date": "2026-11-29",
+        "total": 12000.0,
+        "accrual_bill_id": str(bill_id),
+        "accrual_journal_entry_id": str(je_id),
+        "items": [{"id": str(uuid.uuid4()), "product_id": str(prod_id), "description": "Cables", "quantity": 4, "unit_price": 3000.0, "tax_amount": 0.0}],
+    }
+    accrual_bill = {"id": str(bill_id), "bill_number": "PUR-000009", "status": "OPEN", "total": 12000.0, "amount_paid": 0.0, "journal_entry_id": str(je_id)}
+
+    async def fake_fetch_one(table, *, filters=None, select="*"):
+        if table == "purchase_bills":
+            return dict(accrual_bill)
+        return None
+
+    async def fake_fetch_many(table, *, filters=None, select="*", order=None, limit=50):
+        if table == "inventory_movements":
+            return [{"id": str(uuid.uuid4()), "product_id": str(prod_id), "direction": "RECEIPT", "quantity": 4.0, "unit_cost": 3000.0}]
+        return []
+
+    async def fake_update_one(table, *, row_id, data, organization_id=None, filters=None):
+        if table == "purchase_bills":
+            bill_updates.append((str(row_id), dict(data)))
+        return {}
+
+    # Part A: CREDIT keeps bill OPEN without payment calls
+    mock_pay = AsyncMock()
+    with patch("app.services.purchase_order_service.get_order_with_items", new=AsyncMock(return_value=dict(grn_order))), \
+         patch("app.services.purchase_order_service.fetch_one", side_effect=fake_fetch_one), \
+         patch("app.repositories.purchase_order_repository.mark_purchase_order_promoted", new=AsyncMock(return_value={})), \
+         patch("app.services.payment_service.record_supplier_payment", mock_pay):
+        res_credit = await purchase_order_service.transition_order_status(
+            org_id,
+            order_id=grn_id,
+            new_status="BILLED",
+            auto_create_bill=True,
+            payment_method="CREDIT",
+            require_payment_choice=True,
+        )
+        assert res_credit["payment_method"] == "CREDIT"
+        assert res_credit["created_bill"]["status"] == "OPEN"
+        mock_pay.assert_not_awaited()
+
+    # Part B: Cancellation of unpromoted RECEIVED GRN reverses JE, voids bill, issues stock out
+    with patch("app.services.purchase_order_service.get_order_with_items", new=AsyncMock(return_value=dict(grn_order))), \
+         patch("app.services.purchase_order_service.fetch_many", side_effect=fake_fetch_many), \
+         patch("app.services.purchase_order_service.update_one", side_effect=fake_update_one), \
+         patch("app.services.accounting_service.get_entry", new=AsyncMock(return_value={"id": str(je_id), "status": "POSTED"})), \
+         patch("app.services.accounting_service.reverse_journal", new=AsyncMock(side_effect=lambda **kw: reversed_jes.append(kw) or {})), \
+         patch("app.services.purchase_service.get_purchase_bill", new=AsyncMock(return_value=dict(accrual_bill))), \
+         patch("app.services.inventory_service.stock_position", new=AsyncMock(return_value={"quantity_on_hand": 4.0})), \
+         patch("app.services.inventory_service.issue_stock", new=AsyncMock(side_effect=lambda oid, **kw: issued_reversals.append(kw) or {})), \
+         patch("app.repositories.purchase_order_repository.update_purchase_order_status", new=AsyncMock(return_value={**grn_order, "status": "CANCELLED"})):
+        await purchase_order_service.transition_order_status(org_id, order_id=grn_id, new_status="CANCELLED")
+        assert len(reversed_jes) == 1
+        assert reversed_jes[0]["entry_id"] == je_id
+        assert len(bill_updates) == 1 and bill_updates[0][1]["status"] == "VOIDED"
+        assert len(issued_reversals) == 1 and issued_reversals[0]["quantity"] == 4.0
+
+
+@pytest.mark.asyncio
+async def test_ai_grn_to_billed_payment_gate_planner_and_fast_path():
+    """AI must require payment_type when billing GRN-000001 unless specified, and forward bank account when given."""
+    from app.planner import plan
+    from app.agent import _deterministic_mutation_calls
+
+    org_id = uuid.uuid4()
+    bank_id = uuid.uuid4()
+
+    p_no_pm = plan("Convert GRN-000001 to purchase bill")
+    assert p_no_pm.intent == "update_document_status"
+    assert p_no_pm.extracted_entities.get("target_status") == "BILLED"
+    assert "payment_type" in p_no_pm.missing_fields
+    assert await _deterministic_mutation_calls(organization_id=org_id, execution_plan=p_no_pm, classification=None) is None
+
+    p_with_pm = plan("Convert GRN-000001 to purchase bill and pay via Primary Bank")
+    assert p_with_pm.intent == "update_document_status"
+    assert p_with_pm.extracted_entities.get("payment_method") == "BANK_TRANSFER"
+    assert "payment_type" not in p_with_pm.missing_fields
+
+    with patch("app.repositories.bank_repository.list_bank_accounts", new=AsyncMock(return_value=[{"id": str(bank_id), "account_name": "Primary Bank - Main", "bank_name": "Primary Bank"}])), \
+         patch("app.repositories.bank_repository.list_cash_accounts", new=AsyncMock(return_value=[])):
+        calls = await _deterministic_mutation_calls(organization_id=org_id, execution_plan=p_with_pm, classification=None)
+    assert calls and calls[0].tool_name == "update_document_status"
+    assert calls[0].arguments["target_status"] == "BILLED"
+    assert calls[0].arguments["payment_method"] == "BANK_TRANSFER"
+    assert calls[0].arguments["bank_account_id"] == str(bank_id)
+
+
+
 

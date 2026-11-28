@@ -33,6 +33,9 @@ const STATUS_STYLES: Record<string, string> = {
   // Project register statuses (project_status enum).
   PLANNING: "bg-info-50 text-info-700",
   ON_HOLD: "bg-warning-50 text-warning-700",
+  RFQ: "bg-blue-50 text-blue-700",
+  ORDERED: "bg-purple-50 text-purple-700",
+  BILLED: "bg-emerald-50 text-emerald-700",
   // AI session statuses + execution phases (ai.session_status_code /
   // ai.execution_phase_code).  The WARNING shades are the ones that need a
   // human — hiding those behind the muted default would lose the only
@@ -63,7 +66,10 @@ const LABELS: Record<string, string> = {
   CREDITED: "Credited",
   PLANNING: "Planning",
   ON_HOLD: "On Hold",
+  RFQ: "RFQ",
+  ORDERED: "Ordered",
   RECEIVED: "Received",
+  BILLED: "Billed",
   INTERPRETING: "Interpreting",
   CONTEXT_LOADING: "Loading context",
   VALIDATING: "Validating",

@@ -1259,7 +1259,7 @@ _MONTHS = {
 
 _PAYMENT_METHOD_PATTERNS = [
 
-    (re.compile(r"\bon\s+credit\b|\bcredit\s+(?:purchase|sale|basis|terms)\b|\bkhata\b|\budhaar\b", re.IGNORECASE), "CREDIT"),
+    (re.compile(r"\bon\s+credit\b|\bcredit\s+(?:purchase|sale|basis|terms)\b|\bunpaid\b|\bkeep\s+(?:the\s+)?bill\s+open\b|\bpay\s+later\b|\bkhata\b|\budhaar\b", re.IGNORECASE), "CREDIT"),
 
     (re.compile(r"\bin\s+cash\b|\bcash\s+(?:purchase|sale|payment)\b|\bpaid\s+(?:in\s+)?cash\b|\bcash\b", re.IGNORECASE), "CASH"),
 
@@ -3615,6 +3615,14 @@ def _questions_for_fields(
 
             questions.append(SETTLEMENT_POSITION_QUESTION)
 
+        elif f == "payment_type" and intent in ("update_document_status", "update_purchase_order_status"):
+
+            ref_lbl = ents.get("document_reference") or "this GRN"
+            questions.append(
+                f"How was {ref_lbl} settled when converting to a Purchase Bill? "
+                "Choose a Bank account, Cash, or On Credit (to keep the bill OPEN)."
+            )
+
         elif f == "payment_type" and (
 
             intent in ("record_receipt", "record_payment")
@@ -4261,6 +4269,13 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
             missing.append("depreciation_method")
         if not entities.get("payment_method") and not entities.get("payment_channel"):
             missing.append("payment_type")
+
+    if intent in ("update_document_status", "update_purchase_order_status"):
+        eff_dt = str(entities.get("document_type") or "").lower()
+        eff_st = str(entities.get("target_status") or "").upper()
+        if eff_dt == "purchase_order" and eff_st == "BILLED":
+            if not (entities.get("payment_method") or entities.get("payment_type") or entities.get("payment_channel")):
+                missing.append("payment_type")
 
     if intent == "create_project" and not entities.get("project_name"):
 

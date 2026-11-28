@@ -148,5 +148,25 @@ describe("procurementStages", () => {
       })
     );
     expect(cancelledStage.stage).toBe("CANCELLED");
+
+    const settledRfq = makeOrder({
+      id: "rfq-8",
+      po_number: "RFQ-000008",
+      status: "RFQ",
+      chain: [
+        { id: "rfq-8", doc_number: "RFQ-000008", stage: "RFQ", status: "RFQ", record_type: "ORDER", total: 59000 },
+        { id: "po-8", doc_number: "PO-000008", stage: "ORDERED", status: "ORDERED", record_type: "ORDER", total: 59000 },
+        { id: "grn-8", doc_number: "GRN-000008", stage: "RECEIVED", status: "RECEIVED", record_type: "ORDER", total: 59000 },
+        { id: "bill-88", doc_number: "PUR-000088", stage: "BILLED", status: "PAID", record_type: "BILL", total: 59000 },
+        { id: "pay-88", doc_number: "PAY-000088", stage: "PAID", status: "COMPLETED", record_type: "PAYMENT", total: 59000 },
+      ],
+    });
+    const settledStage = resolveRfqCurrentStage(settledRfq);
+    expect(settledStage.stage).toBe("BILLED");
+    expect(settledStage.latestDocNumber).toBe("PUR-000088");
+    expect(settledStage.paymentDocNumber).toBe("PAY-000088");
+    expect(settledStage.paymentDocId).toBe("pay-88");
+    expect(settledStage.isBill).toBe(true);
+    expect(filterPurchaseOrdersForTab([settledRfq], "ALL", "PAY-000088")).toHaveLength(1);
   });
 });

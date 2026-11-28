@@ -150,6 +150,14 @@ async def update_document_status(
     reference_numbers: Optional[List[str]] = None,
     document_reference: Optional[str] = None,
     reason: Optional[str] = None,
+    payment_method: Optional[str] = None,
+    bank_account_id: Optional[str] = None,
+    cash_account_id: Optional[str] = None,
+    bank_name: Optional[str] = None,
+    payment_date: Optional[str] = None,
+    payment_reference: Optional[str] = None,
+    wht_rate_percent: Optional[float] = None,
+    wht_amount: Optional[float] = None,
 ) -> ToolResult:
     """Universal status updater across all ERP modules."""
     norm_type = normalize_doc_type(document_type)
@@ -312,24 +320,57 @@ async def update_document_status(
                 upd_data["accepted_at"] = now_iso
 
             # Route purchase_order promotions through purchase_order_service so stage
-            # documents (RFQ -> PO -> GRN -> Purchase Bill) are preserved with full links.
+            # documents (RFQ -> PO -> GRN -> Purchase Bill -> Payment) preserve full lineage & GL impact.
             if norm_type == "purchase_order":
                 from app.services import purchase_order_service
+                bank_uuid = uuid.UUID(str(bank_account_id)) if bank_account_id else None
+                cash_uuid = uuid.UUID(str(cash_account_id)) if cash_account_id else None
                 result_doc = await purchase_order_service.transition_order_status(
                     organization_id,
                     order_id=uuid.UUID(str(doc["id"])),
                     new_status=norm_target,
                     auto_receive_stock=True,
                     auto_create_bill=(norm_target == "BILLED"),
+                    payment_method=payment_method,
+                    bank_account_id=bank_uuid,
+                    cash_account_id=cash_uuid,
+                    bank_name=bank_name,
+                    payment_date=payment_date,
+                    payment_reference=payment_reference,
+                    wht_rate_percent=wht_rate_percent,
+                    wht_amount=wht_amount,
+                    require_payment_choice=(norm_target == "BILLED"),
                 )
+                created_bill = result_doc.get("created_bill") or {}
+                accrual_bill = result_doc.get("accrual_bill") or {}
+                created_payment = result_doc.get("created_payment") or {}
+                bill_ref = (
+                    created_bill.get("bill_number")
+                    or accrual_bill.get("bill_number")
+                    or result_doc.get("accrual_bill_number")
+                )
+                bill_status_val = (
+                    created_bill.get("status")
+                    or accrual_bill.get("status")
+                    or result_doc.get("accrual_bill_status")
+                )
+                payment_ref_num = created_payment.get("payment_number") or result_doc.get("payment_number")
+                je_id_val = (
+                    created_payment.get("journal_entry_id")
+                    or created_bill.get("journal_entry_id")
+                    or accrual_bill.get("journal_entry_id")
+                    or result_doc.get("accrual_journal_entry_id")
+                )
+                stock_updates = result_doc.get("stock_updates") or []
+
                 promoted_ref = (
-                    (result_doc.get("created_bill") or {}).get("bill_number")
+                    created_bill.get("bill_number")
                     or result_doc.get("po_number")
                     or doc_ref
                 )
                 doc_date = str(
                     result_doc.get("order_date")
-                    or (result_doc.get("created_bill") or {}).get("bill_date")
+                    or created_bill.get("bill_date")
                     or doc.get("order_date")
                     or ""
                 )
@@ -350,10 +391,18 @@ async def update_document_status(
                     "promoted_reference": promoted_ref,
                     "previous_status": curr_status,
                     "new_status": norm_target,
+                    "subtotal": float(result_doc.get("subtotal") or doc.get("subtotal") or 0.0),
+                    "tax_total": float(result_doc.get("tax_total") or doc.get("tax_total") or 0.0),
                     "total": float(result_doc.get("total") or doc.get("total") or 0.0),
                     "date": doc_date,
                     "party_name": party_name,
                     "url": stage_url,
+                    **({"bill_number": bill_ref} if bill_ref else {}),
+                    **({"bill_status": bill_status_val} if bill_status_val else {}),
+                    **({"payment_number": payment_ref_num} if payment_ref_num else {}),
+                    **({"payment_method": result_doc.get("payment_method") or payment_method} if (result_doc.get("payment_method") or payment_method) else {}),
+                    **({"journal_entry_id": str(je_id_val)} if je_id_val else {}),
+                    **({"stock_updates": stock_updates} if stock_updates else {}),
                 })
                 continue
 
@@ -409,11 +458,49 @@ async def update_document_status(
         "product": "products",
     }.get(norm_type, "documents")
 
+    detail_notes: List[str] = []
+    journal_lines: List[Dict[str, Any]] = []
+    first_je_id: Optional[str] = None
+    first_pay_num: Optional[str] = None
+    first_bill_num: Optional[str] = None
+    for d in updated_docs:
+        if d.get("stock_updates"):
+            names = ", ".join(
+                f"{su.get('product_name') or su.get('product_code')} (+{int(su.get('quantity') or 0) if float(su.get('quantity') or 0).is_integer() else su.get('quantity')})"
+                for su in d["stock_updates"]
+            )
+            detail_notes.append(f"* **Catalogue Stock Updated:** {names}")
+        if d.get("bill_number"):
+            first_bill_num = first_bill_num or d["bill_number"]
+            b_st = d.get("bill_status") or "OPEN"
+            detail_notes.append(f"* **Purchase Bill:** `{d['bill_number']}` (`{b_st}`)")
+        if d.get("payment_number"):
+            first_pay_num = first_pay_num or d["payment_number"]
+            pm_lbl = d.get("payment_method") or ""
+            detail_notes.append(f"* **Supplier Payment Recorded:** `{d['payment_number']}` ({pm_lbl})")
+        elif norm_type == "purchase_order" and d.get("new_status") == "BILLED" and str(d.get("payment_method") or "").upper() == "CREDIT":
+            detail_notes.append("* **Settlement:** On Credit (Purchase Bill remains OPEN)")
+        if d.get("journal_entry_id") and not first_je_id:
+            first_je_id = str(d["journal_entry_id"])
+
+    if first_je_id:
+        try:
+            journal_lines = await fetch_many(
+                "journal_lines",
+                filters={"entry_id": first_je_id},
+                select="account_id,description,debit,credit",
+                limit=20,
+            ) or []
+        except Exception:
+            journal_lines = []
+
+    details_block = ("\n" + "\n".join(detail_notes) + "\n") if detail_notes else ""
     summary_md = (
         f"### Successfully updated {len(updated_docs)} {plural_noun} to status **{norm_target}**\n\n"
         f"| Document Ref | Party / Name | Previous Status | New Status | Amount / Impact |\n"
         f"| :--- | :--- | :--- | :--- | :--- |\n"
-        f"{table_content}\n\n"
+        f"{table_content}\n"
+        f"{details_block}\n"
         f"*Audit check verified. Actions available:* [{base_url.replace('/', ' ').title().strip()}]({base_url}) • *Undo supported.*"
     )
 
@@ -424,6 +511,10 @@ async def update_document_status(
         "target_status": norm_target,
         "document_type": norm_type,
         **({"document_date": doc_date_first} if doc_date_first else {}),
+        **({"bill_number": first_bill_num} if first_bill_num else {}),
+        **({"payment_number": first_pay_num} if first_pay_num else {}),
+        **({"journal_entry_id": first_je_id} if first_je_id else {}),
+        **({"lines": journal_lines} if journal_lines else {}),
         "documents": updated_docs,
         "failed": failed_docs,
         "undo_available": True,

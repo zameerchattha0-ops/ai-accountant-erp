@@ -39,6 +39,8 @@ async def create_purchase_bill(
     source_rfq_id: Optional[uuid.UUID] = None,
     source_po_id: Optional[uuid.UUID] = None,
     source_grn_id: Optional[uuid.UUID] = None,
+    status: str = "DRAFT",
+    journal: Optional[Dict[str, Any]] = None,
     created_by: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Create a purchase bill after verifying the supplier exists.
@@ -82,6 +84,7 @@ async def create_purchase_bill(
     header = {
         "supplier_id": str(supplier_id),
         "bill_date": b_date,
+        "status": str(status or "DRAFT").upper(),
         "due_date": due_date,
         "currency_code": currency_code,
         "subtotal": subtotal,
@@ -110,10 +113,12 @@ async def create_purchase_bill(
             "p_organization_id": str(organization_id),
             "p_header": header,
             "p_items": items_payload,
-            "p_journal": None,
+            "p_journal": journal,
         },
     ) or {}
     bill = outcome.get("bill") or {}
+    if outcome.get("journal_entry_id") and isinstance(bill, dict) and not bill.get("journal_entry_id"):
+        bill["journal_entry_id"] = outcome.get("journal_entry_id")
     if outcome.get("items"):
         bill["items"] = outcome["items"]
         bill["item_count"] = outcome.get("item_count", 0)

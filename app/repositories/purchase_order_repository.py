@@ -194,15 +194,35 @@ async def mark_purchase_order_promoted(
     promoted_to_order_id: Optional[uuid.UUID] = None,
     promoted_to_bill_id: Optional[uuid.UUID] = None,
     promoted_at: Optional[str] = None,
+    accrual_bill_id: Optional[uuid.UUID] = None,
+    accrual_journal_entry_id: Optional[uuid.UUID] = None,
+    payment_id: Optional[uuid.UUID] = None,
+    payment_method: Optional[str] = None,
+    bank_account_id: Optional[uuid.UUID] = None,
+    cash_account_id: Optional[uuid.UUID] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Mark a preserved RFQ/PO/GRN stage document as promoted to its downstream stage."""
-    data: Dict[str, Any] = {
-        "promoted_at": promoted_at or datetime.now(timezone.utc).isoformat(),
-    }
+    """Mark a preserved RFQ/PO/GRN stage document with downstream promotion or GRN accrual links."""
+    data: Dict[str, Any] = {}
+    if promoted_to_order_id or promoted_to_bill_id:
+        data["promoted_at"] = promoted_at or datetime.now(timezone.utc).isoformat()
     if promoted_to_order_id:
         data["promoted_to_order_id"] = str(promoted_to_order_id)
     if promoted_to_bill_id:
         data["promoted_to_bill_id"] = str(promoted_to_bill_id)
+    if accrual_bill_id:
+        data["accrual_bill_id"] = str(accrual_bill_id)
+    if accrual_journal_entry_id:
+        data["accrual_journal_entry_id"] = str(accrual_journal_entry_id)
+    if payment_id:
+        data["payment_id"] = str(payment_id)
+    if payment_method:
+        data["payment_method"] = str(payment_method).upper()
+    if bank_account_id:
+        data["bank_account_id"] = str(bank_account_id)
+    if cash_account_id:
+        data["cash_account_id"] = str(cash_account_id)
+    if not data:
+        return await get_purchase_order(organization_id, order_id=order_id)
     return await update_one(
         "purchase_orders",
         row_id=order_id,

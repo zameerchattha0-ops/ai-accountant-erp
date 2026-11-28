@@ -2923,15 +2923,51 @@ async def _deterministic_mutation_calls(
         norm_st = str(target_status).strip().upper()
         if str(doc_type).lower() == "purchase_order" and norm_st in ("PAID", "OPEN", "VOIDED"):
             return None
+        status_args: Dict[str, Any] = {
+            "document_type": str(doc_type),
+            "target_status": norm_st,
+            "reference_numbers": ref_nums,
+            "document_reference": str(doc_ref) if doc_ref else None,
+        }
+        if str(doc_type).lower() == "purchase_order" and norm_st == "BILLED":
+            pm_raw = str(entities.get("payment_method") or entities.get("payment_type") or entities.get("payment_channel") or "").strip()
+            if not pm_raw:
+                return None
+            status_args["payment_method"] = pm_raw
+            if entities.get("bank_name"):
+                status_args["bank_name"] = str(entities["bank_name"]).strip()
+            if entities.get("wht_rate_percent") is not None:
+                status_args["wht_rate_percent"] = float(entities["wht_rate_percent"])
+            try:
+                from app.repositories import bank_repository as _b_repo
+                _banks = await _b_repo.list_bank_accounts(organization_id, is_active=True, limit=20) or []
+                _cash_accts = await _b_repo.list_cash_accounts(organization_id, is_active=True, limit=20) or []
+                _hint_txt = f"{pm_raw} {entities.get('bank_name') or ''} {entities.get('account_name') or ''}".lower()
+                if "BANK" in pm_raw.upper() or "TRANSFER" in pm_raw.upper():
+                    _matched_b = next(
+                        (
+                            b for b in _banks
+                            if (b.get("account_name") and b["account_name"].lower() in _hint_txt)
+                            or (b.get("bank_name") and b["bank_name"].lower() in _hint_txt)
+                        ),
+                        _banks[0] if len(_banks) == 1 else None,
+                    )
+                    if _matched_b and _matched_b.get("id"):
+                        status_args["bank_account_id"] = str(_matched_b["id"])
+                        status_args.setdefault("bank_name", _matched_b.get("bank_name") or _matched_b.get("account_name"))
+                elif "CASH" in pm_raw.upper():
+                    _matched_c = next(
+                        (c for c in _cash_accts if c.get("name") and c["name"].lower() in _hint_txt),
+                        _cash_accts[0] if len(_cash_accts) == 1 else None,
+                    )
+                    if _matched_c and _matched_c.get("id"):
+                        status_args["cash_account_id"] = str(_matched_c["id"])
+            except Exception:
+                pass
         return [
             ToolCall(
                 tool_name="update_document_status",
-                arguments={
-                    "document_type": str(doc_type),
-                    "target_status": norm_st,
-                    "reference_numbers": ref_nums,
-                    "document_reference": str(doc_ref) if doc_ref else None,
-                },
+                arguments=status_args,
             )
         ]
 
@@ -10120,6 +10156,39 @@ async def execute(
                 except Exception as _cp_exc:
                     log.warning("agent.conversational_pacing_failed", error=str(_cp_exc)[:200])
 
+            # Dynamic live bank/cash payment options for PO/GRN -> BILLED clarification
+            if (
+                execution_plan.intent in ("update_document_status", "update_purchase_order_status")
+                and str(execution_plan.extracted_entities.get("target_status") or "").upper() == "BILLED"
+                and "payment_type" in list(_asked_fields or [])
+            ):
+                _po_chips: List[str] = []
+                try:
+                    from app.repositories import bank_repository as _clar_bank_repo
+                    _cbanks = await _clar_bank_repo.list_bank_accounts(organization_id, is_active=True, limit=10) or []
+                    _ccash = await _clar_bank_repo.list_cash_accounts(organization_id, is_active=True, limit=10) or []
+                    for _b in _cbanks:
+                        _lbl = str(_b.get("account_name") or _b.get("bank_name") or "Bank").strip()
+                        _po_chips.append(f"Bank Transfer ({_lbl})")
+                    if not _cbanks:
+                        _po_chips.append("Bank Transfer")
+                    for _c in _ccash:
+                        _clbl = str(_c.get("name") or "Cash").strip()
+                        _po_chips.append(f"Cash ({_clbl})")
+                    if not _ccash:
+                        _po_chips.append("Cash")
+                except Exception:
+                    _po_chips.extend(["Bank Transfer", "Cash"])
+                _po_chips.append("On Credit (Keep Bill Open)")
+                _doc_lbl = str(execution_plan.extracted_entities.get("document_reference") or "this GRN")
+                _conv_q = (
+                    f"How was **{_doc_lbl}** settled when converting to a Purchase Bill? "
+                    "Choose one of your configured Bank or Cash accounts below, or select **On Credit** to keep the bill OPEN."
+                )
+                _prog_chips = _po_chips
+                _conv_options = [[{"value": c, "label": c} for c in _po_chips]]
+                _sync_schedule_pacing = True
+
             _clar_chips = (
                 _prog_chips
                 if (_sync_schedule_pacing or not (_conv_options or question_options))
@@ -16648,9 +16717,21 @@ async def resume_with_clarification(
                 if date_res.ok and "transaction_date" not in _synth_keys:
                     merged_entities["transaction_date"] = date_res.iso_date
                     merged_entities["expense_date"] = date_res.iso_date
-                elif any(k in part.upper() for k in ("CASH", "BANK", "TRANSFER", "CREDIT", "CARD", "CHEQUE")) and "payment_method" not in _synth_keys:
+                merged_entities["_raw_payment_answer"] = answer
+                if any(k in part.upper() for k in ("CASH", "BANK", "TRANSFER", "CREDIT", "CARD", "CHEQUE", "CHECK", "OPEN", "UNPAID", "LATER")) and "payment_method" not in _synth_keys:
                     ans_up = part.upper()
-                    pm = "CASH" if "CASH" in ans_up else ("BANK" if ("BANK" in ans_up or "TRANSFER" in ans_up) else ("CREDIT" if any(k in ans_up for k in ("CREDIT", "LATER", "PAYABLE")) else "CASH"))
+                    if "CHEQUE" in ans_up or "CHECK" in ans_up:
+                        pm = "CHEQUE"
+                    elif "CARD" in ans_up:
+                        pm = "CARD"
+                    elif "CASH" in ans_up:
+                        pm = "CASH"
+                    elif "BANK" in ans_up or "TRANSFER" in ans_up or "ONLINE" in ans_up:
+                        pm = "BANK_TRANSFER"
+                    elif any(k in ans_up for k in ("CREDIT", "LATER", "PAYABLE", "OPEN", "UNPAID")):
+                        pm = "CREDIT"
+                    else:
+                        pm = "CASH"
                     merged_entities["payment_method"] = pm
                     merged_entities["payment_type"] = pm
                     for b_keyword in ("MEEZAN", "HBL", "MCB", "UBL", "ALFALAH", "ALLIED", "STANDARD CHARTERED", "ASKARI", "FAYSAL", "SONERI", "BANK ISLAMI"):
@@ -17156,6 +17237,72 @@ async def resume_with_clarification(
                         "reason": str(merged_entities.get("reason") or "User requested reversal"),
                     })
 
+            elif intent in ("update_document_status", "update_purchase_order_status"):
+                _doc_ref = (
+                    merged_entities.get("document_reference")
+                    or merged_entities.get("po_number")
+                    or merged_entities.get("bill_number")
+                    or merged_entities.get("invoice_number")
+                )
+                _ref_nums = list(merged_entities.get("reference_numbers") or [])
+                _doc_type = str(merged_entities.get("document_type") or "purchase_order")
+                _tgt_status = str(merged_entities.get("target_status") or "").strip().upper()
+                _pm_val = str(
+                    merged_entities.get("payment_method")
+                    or merged_entities.get("payment_type")
+                    or merged_entities.get("payment_channel")
+                    or ""
+                ).strip()
+                if (_doc_ref or _ref_nums) and _tgt_status:
+                    _status_args: Dict[str, Any] = {
+                        "document_type": _doc_type,
+                        "target_status": _tgt_status,
+                        "reference_numbers": _ref_nums,
+                        "document_reference": str(_doc_ref) if _doc_ref else None,
+                    }
+                    if _pm_val:
+                        _status_args["payment_method"] = _pm_val
+                    if merged_entities.get("bank_name"):
+                        _status_args["bank_name"] = str(merged_entities["bank_name"]).strip()
+                    if merged_entities.get("wht_rate_percent") is not None:
+                        try:
+                            _status_args["wht_rate_percent"] = float(merged_entities["wht_rate_percent"])
+                        except (TypeError, ValueError):
+                            pass
+                    if merged_entities.get("payment_date"):
+                        _status_args["payment_date"] = str(merged_entities["payment_date"])
+                    if merged_entities.get("payment_reference"):
+                        _status_args["payment_reference"] = str(merged_entities["payment_reference"])
+
+                    if _doc_type.lower() == "purchase_order" and _tgt_status == "BILLED" and _pm_val:
+                        _raw_pm_text = f"{answer or ''} {merged_entities.get('_raw_payment_answer') or ''} {merged_entities.get('bank_name') or ''} {_pm_val}".lower()
+                        try:
+                            from app.repositories import bank_repository as _sh_bank_repo
+                            _sbanks = await _sh_bank_repo.list_bank_accounts(organization_id, is_active=True, limit=20) or []
+                            _scash = await _sh_bank_repo.list_cash_accounts(organization_id, is_active=True, limit=20) or []
+                            if "BANK" in _pm_val.upper() or "TRANSFER" in _pm_val.upper() or "BANK" in _raw_pm_text:
+                                _mb = next(
+                                    (
+                                        b for b in _sbanks
+                                        if (b.get("account_name") and b["account_name"].lower() in _raw_pm_text)
+                                        or (b.get("bank_name") and b["bank_name"].lower() in _raw_pm_text)
+                                    ),
+                                    _sbanks[0] if len(_sbanks) == 1 else None,
+                                )
+                                if _mb and _mb.get("id"):
+                                    _status_args["bank_account_id"] = str(_mb["id"])
+                                    _status_args.setdefault("bank_name", _mb.get("bank_name") or _mb.get("account_name"))
+                            elif "CASH" in _pm_val.upper() or "CASH" in _raw_pm_text:
+                                _mc = next(
+                                    (c for c in _scash if c.get("name") and c["name"].lower() in _raw_pm_text),
+                                    _scash[0] if len(_scash) == 1 else None,
+                                )
+                                if _mc and _mc.get("id"):
+                                    _status_args["cash_account_id"] = str(_mc["id"])
+                        except Exception:
+                            pass
+                    single_hop_call = ToolCall(tool_name="update_document_status", arguments=_status_args)
+
             if single_hop_call is not None:
                 _sh_review_block = await _single_hop_treatment_review_gate(
                     organization_id=organization_id,
@@ -17340,6 +17487,9 @@ async def resume_with_clarification(
                         useful_life_years=_sh_life,
                         depreciation_method=_sh_dep,
                     )
+                elif intent in ("update_document_status", "update_purchase_order_status") and tool_result.success:
+                    _sh_td = tool_result.data if isinstance(tool_result.data, dict) else {}
+                    result_summary = str(_sh_td.get("summary") or "Document status updated successfully.")
                 elif tool_result.success:
                     result_summary = f"Successfully completed {intent}."
                 else:
@@ -17389,15 +17539,26 @@ async def resume_with_clarification(
 
                     _aff_entities: List[AffectedEntity] = []
                     _acc_impact: List[AccountingImpactLine] = []
+                    _seen_ent_ids: set = set()
+                    try:
+                        for _ent_d in build_affected_entities([tool_result]):
+                            if isinstance(_ent_d, dict) and _ent_d.get("id") and _ent_d["id"] not in _seen_ent_ids:
+                                _seen_ent_ids.add(str(_ent_d["id"]))
+                                _aff_entities.append(AffectedEntity(**_ent_d))
+                    except Exception:
+                        pass
                     if isinstance(tool_result.data, dict) and tool_result.data.get("journal_entry_id"):
-                        _aff_entities.append(AffectedEntity(
-                            type="journal_entry",
-                            action="posted",
-                            id=str(tool_result.data["journal_entry_id"]),
-                            number=tool_result.data.get("entry_number"),
-                            name=tool_result.data.get("entry_number") or "Compound Journal",
-                            total=float(tool_result.data.get("total_debit") or merged_entities.get("amount") or 0.0),
-                        ))
+                        _je_id_s = str(tool_result.data["journal_entry_id"])
+                        if _je_id_s not in _seen_ent_ids:
+                            _seen_ent_ids.add(_je_id_s)
+                            _aff_entities.append(AffectedEntity(
+                                type="journal_entry",
+                                action="posted",
+                                id=_je_id_s,
+                                number=tool_result.data.get("entry_number"),
+                                name=tool_result.data.get("entry_number") or "Journal Entry",
+                                total=float(tool_result.data.get("total_debit") or merged_entities.get("amount") or 0.0),
+                            ))
                     if "_sh_extra_assets" in locals() and _sh_extra_assets:
                         _aff_entities.extend(_sh_extra_assets)
                     if single_hop_call.tool_name == "create_compound_journal":
@@ -17412,6 +17573,16 @@ async def resume_with_clarification(
                                     credit=_c if _c > 0 else None,
                                     description=_jl.get("description"),
                                 ))
+                    else:
+                        try:
+                            for _imp_d in await build_accounting_impact(
+                                [tool_result],
+                                resolve_account_name=_make_account_label_resolver(organization_id),
+                            ):
+                                if isinstance(_imp_d, dict):
+                                    _acc_impact.append(AccountingImpactLine(**_imp_d))
+                        except Exception:
+                            pass
 
                     from app.reasoning import evaluate_goal_finalisation as _eval_goal_sh
                     _cap_count = len(_sh_cap_assets) if "_sh_cap_assets" in locals() else 0

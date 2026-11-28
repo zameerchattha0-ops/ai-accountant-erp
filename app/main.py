@@ -2597,6 +2597,22 @@ async def create_purchase_order_endpoint(
     return {"order": order}
 
 
+@app.get("/api/purchases/orders/payment-options")
+async def get_purchase_order_payment_options_endpoint(
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.repositories import bank_repository as bank_repo
+    from app.services import tax_service
+
+    banks = await bank_repo.list_bank_accounts(auth.organization_id, is_active=True, limit=50)
+    cash_accounts = await bank_repo.list_cash_accounts(auth.organization_id, is_active=True, limit=50)
+    return {
+        "bank_accounts": banks,
+        "cash_accounts": cash_accounts,
+        "wht_rates": tax_service.SECTION_153_STATUTORY_RATES,
+    }
+
+
 @app.get("/api/purchases/orders/{order_id}")
 async def get_purchase_order_endpoint(
     order_id: uuid.UUID,
@@ -2622,12 +2638,29 @@ async def update_purchase_order_status_endpoint(
     if not new_status:
         raise HTTPException(status_code=400, detail="status is required")
     try:
+        bank_id = uuid.UUID(str(payload["bank_account_id"])) if payload.get("bank_account_id") else None
+        cash_id = uuid.UUID(str(payload["cash_account_id"])) if payload.get("cash_account_id") else None
+        raw_wht_rate = payload.get("wht_rate_percent")
+        raw_wht_amt = payload.get("wht_amount")
+        wht_rate = float(raw_wht_rate) if raw_wht_rate not in (None, "") else None
+        wht_amt = float(raw_wht_amt) if raw_wht_amt not in (None, "") else None
+
         order = await purchase_order_service.transition_order_status(
             auth.organization_id,
             order_id=order_id,
             new_status=new_status,
             auto_receive_stock=bool(payload.get("auto_receive_stock", True)),
             auto_create_bill=bool(payload.get("auto_create_bill", False)),
+            payment_method=payload.get("payment_method"),
+            bank_account_id=bank_id,
+            cash_account_id=cash_id,
+            bank_name=payload.get("bank_name"),
+            payment_date=payload.get("payment_date"),
+            payment_reference=payload.get("payment_reference"),
+            wht_rate_percent=wht_rate,
+            wht_amount=wht_amt,
+            require_payment_choice=True,
+            created_by=auth.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

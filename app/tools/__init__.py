@@ -1272,6 +1272,14 @@ class UpdateDocumentStatusArgs(BaseModel):
     reference_numbers: Optional[List[str]] = Field(None, description="List of document reference numbers for bulk update")
     document_reference: Optional[str] = Field(None, description="Single document reference number or UUID")
     reason: Optional[str] = Field(None, description="Optional reason for status change")
+    payment_method: Optional[str] = Field(None, description="Payment settlement choice when billing a PO/GRN: BANK_TRANSFER, CASH, CHEQUE, CARD, or CREDIT")
+    bank_account_id: Optional[str] = Field(None, description="Bank account UUID when settled via bank")
+    cash_account_id: Optional[str] = Field(None, description="Cash account UUID when settled via cash")
+    bank_name: Optional[str] = Field(None, description="Bank name when settled via bank")
+    payment_date: Optional[str] = Field(None, description="Payment date (YYYY-MM-DD)")
+    payment_reference: Optional[str] = Field(None, description="Payment reference or cheque number")
+    wht_rate_percent: Optional[float] = Field(None, description="Optional Section 153 WHT rate percentage")
+    wht_amount: Optional[float] = Field(None, description="Optional Section 153 WHT deducted amount")
 
 
 class GetOrganizationTaxProfileArgs(BaseModel):
