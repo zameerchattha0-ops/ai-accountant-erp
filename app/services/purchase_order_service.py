@@ -1130,31 +1130,28 @@ async def _post_grn_stock_and_accrual(
             ) if ref
         ]
         bill_notes = f"GRN Accrual from {' <- '.join(chain_refs)}" if chain_refs else f"GRN Accrual from {grn_number}"
-        try:
-            accrual_bill, accrual_je_id = await _create_accrual_bill_and_post_je(
+        accrual_bill, accrual_je_id = await _create_accrual_bill_and_post_je(
+            organization_id,
+            supplier_id=supp_uuid,
+            source_order_id=grn_id,
+            source_rfq_id=source_rfq_uuid,
+            source_po_id=source_po_uuid,
+            source_grn_id=grn_id,
+            ref_number=grn_number,
+            bill_date=grn_date,
+            currency_code=str(grn_order.get("currency_code") or po_order.get("currency_code") or "PKR"),
+            notes=bill_notes,
+            prepared_lines=prepared_lines,
+            claim_input_tax=claim_input_tax,
+            created_by=created_by,
+        )
+        if accrual_bill and accrual_bill.get("id"):
+            await po_repo.mark_purchase_order_promoted(
                 organization_id,
-                supplier_id=supp_uuid,
-                source_order_id=grn_id,
-                source_rfq_id=source_rfq_uuid,
-                source_po_id=source_po_uuid,
-                source_grn_id=grn_id,
-                ref_number=grn_number,
-                bill_date=grn_date,
-                currency_code=str(grn_order.get("currency_code") or po_order.get("currency_code") or "PKR"),
-                notes=bill_notes,
-                prepared_lines=prepared_lines,
-                claim_input_tax=claim_input_tax,
-                created_by=created_by,
+                order_id=grn_id,
+                accrual_bill_id=uuid.UUID(str(accrual_bill["id"])),
+                accrual_journal_entry_id=uuid.UUID(accrual_je_id) if accrual_je_id else None,
             )
-            if accrual_bill and accrual_bill.get("id"):
-                await po_repo.mark_purchase_order_promoted(
-                    organization_id,
-                    order_id=grn_id,
-                    accrual_bill_id=uuid.UUID(str(accrual_bill["id"])),
-                    accrual_journal_entry_id=uuid.UUID(accrual_je_id) if accrual_je_id else None,
-                )
-        except Exception as exc:
-            log.warning("po.grn_accrual_warning", order_id=str(grn_id), error=str(exc)[:200])
 
     return {
         "stock_updates": stock_updates,
@@ -1430,51 +1427,34 @@ async def transition_order_status(
                     "tax_amount": float(it.get("tax_amount") or 0.0),
                     "is_stock_line": bool(rpid and not _looks_like_service(desc)),
                 })
-            try:
-                created_bill, je_id_str = await _create_accrual_bill_and_post_je(
-                    organization_id,
-                    supplier_id=supp_uuid,
-                    source_order_id=order_id,
-                    source_rfq_id=source_rfq_uuid,
-                    source_po_id=source_po_uuid,
-                    source_grn_id=source_grn_uuid,
-                    ref_number=str(order.get("po_number") or "PO"),
-                    bill_date=date.today().isoformat(),
-                    currency_code=str(order.get("currency_code") or "PKR"),
-                    notes=bill_notes,
-                    prepared_lines=prep_lines,
-                    claim_input_tax=claim_input_tax,
-                    created_by=created_by,
-                )
-            except Exception:
-                created_bill = None
-                je_id_str = None
-
-            if not created_bill:
-                bill_items = [
-                    {
-                        "description": it.get("description") or "Item",
-                        "product_id": it.get("product_id"),
-                        "quantity": float(it.get("quantity") or 1.0),
-                        "unit_price": float(it.get("unit_price") or 0.0),
-                        "tax_amount": float(it.get("tax_amount") or 0.0),
-                    }
-                    for it in (order.get("items") or [])
-                ]
-                created_bill = await purchase_service.create_purchase_bill(
-                    organization_id=organization_id,
-                    supplier_id=supp_uuid,
-                    bill_date=date.today().isoformat(),
-                    supplier_invoice_ref=order.get("po_number"),
-                    notes=bill_notes,
-                    items=bill_items,
-                    source_order_id=order_id,
-                    source_rfq_id=source_rfq_uuid,
-                    source_po_id=source_po_uuid,
-                    source_grn_id=source_grn_uuid,
-                )
+            created_bill, je_id_str = await _create_accrual_bill_and_post_je(
+                organization_id,
+                supplier_id=supp_uuid,
+                source_order_id=order_id,
+                source_rfq_id=source_rfq_uuid,
+                source_po_id=source_po_uuid,
+                source_grn_id=source_grn_uuid,
+                ref_number=str(order.get("po_number") or "PO"),
+                bill_date=date.today().isoformat(),
+                currency_code=str(order.get("currency_code") or "PKR"),
+                notes=bill_notes,
+                prepared_lines=prep_lines,
+                claim_input_tax=claim_input_tax,
+                created_by=created_by,
+            )
 
         bill_id = uuid.UUID(str(created_bill["id"]))
+        if str(created_bill.get("status") or "").upper() == "DRAFT":
+            try:
+                await update_one(
+                    "purchase_bills",
+                    row_id=bill_id,
+                    data={"status": "OPEN"},
+                    organization_id=organization_id,
+                )
+                created_bill["status"] = "OPEN"
+            except Exception:
+                pass
         bill_je_id_str = str(created_bill.get("journal_entry_id") or order.get("accrual_journal_entry_id") or "")
 
         # 3. Record automatic Supplier Settlement (PAY-#) when Paid via Bank / Cash / Cheque / Card
@@ -1483,23 +1463,43 @@ async def transition_order_status(
             bill_paid = float(created_bill.get("amount_paid") or 0.0)
             due_amount = round(max(0.0, bill_tot - bill_paid), 2)
             if due_amount > 0.01:
-                created_payment = await payment_service.record_supplier_payment(
-                    organization_id=organization_id,
-                    supplier_id=supp_uuid,
-                    amount=due_amount,
-                    payment_date=payment_date or date.today().isoformat(),
-                    payment_method=norm_pm,
-                    currency_code=str(created_bill.get("currency_code") or order.get("currency_code") or "PKR"),
-                    bank_account_id=bank_account_id,
-                    cash_account_id=cash_account_id,
-                    bank_name=bank_name,
-                    reference=payment_reference or created_bill.get("bill_number") or order.get("po_number"),
-                    notes=f"Settlement for {created_bill.get('bill_number')} ({order.get('po_number')})",
-                    bill_id=bill_id,
-                    wht_rate_percent=wht_rate_percent,
-                    wht_amount=wht_amount,
-                    created_by=created_by,
-                )
+                try:
+                    created_payment = await payment_service.record_supplier_payment(
+                        organization_id=organization_id,
+                        supplier_id=supp_uuid,
+                        amount=due_amount,
+                        payment_date=payment_date or date.today().isoformat(),
+                        payment_method=norm_pm,
+                        currency_code=str(created_bill.get("currency_code") or order.get("currency_code") or "PKR"),
+                        bank_account_id=bank_account_id,
+                        cash_account_id=cash_account_id,
+                        bank_name=bank_name,
+                        reference=payment_reference or created_bill.get("bill_number") or order.get("po_number"),
+                        notes=f"Settlement for {created_bill.get('bill_number')} ({order.get('po_number')})",
+                        bill_id=bill_id,
+                        wht_rate_percent=wht_rate_percent,
+                        wht_amount=wht_amount,
+                        created_by=created_by,
+                    )
+                except Exception:
+                    # Roll back newly created direct bill + JE if settlement fails so no orphan stays behind
+                    if not reused_accrual:
+                        try:
+                            if bill_je_id_str:
+                                from app.services import accounting_service
+                                je_u = uuid.UUID(bill_je_id_str)
+                                je_row = await accounting_service.get_entry(organization_id, entry_id=je_u)
+                                if je_row and str(je_row.get("status") or "").upper() == "POSTED":
+                                    await accounting_service.reverse_journal(entry_id=je_u, reason="Payment settlement failed")
+                            await update_one(
+                                "purchase_bills",
+                                row_id=bill_id,
+                                data={"status": "VOIDED", "voided_at": datetime.now(timezone.utc).isoformat()},
+                                organization_id=organization_id,
+                            )
+                        except Exception:
+                            pass
+                    raise
                 try:
                     created_bill = await purchase_service.get_purchase_bill(organization_id, bill_id=bill_id) or created_bill
                 except Exception:

@@ -57,7 +57,22 @@ async function fetchApi<T>(path: string, options: RequestInit = {}): Promise<T> 
 
     if (!res.ok) {
       const body = await res.text();
-      throw new ApiError(res.status, body || res.statusText);
+      let cleanMsg = body || res.statusText;
+      if (body) {
+        try {
+          const parsed = JSON.parse(body) as { detail?: unknown; message?: unknown; error?: unknown };
+          if (typeof parsed?.detail === "string" && parsed.detail.trim()) {
+            cleanMsg = parsed.detail;
+          } else if (typeof parsed?.message === "string" && parsed.message.trim()) {
+            cleanMsg = parsed.message;
+          } else if (typeof parsed?.error === "string" && parsed.error.trim()) {
+            cleanMsg = parsed.error;
+          }
+        } catch {
+          // Keep plain text response if not JSON
+        }
+      }
+      throw new ApiError(res.status, cleanMsg);
     }
 
     return res.json();
@@ -416,7 +431,7 @@ export async function runBackgroundJob(
   const stallAfter = h.stallAfterMs ?? 90_000;
   const job = await h.enqueue();
   const startedAt = Date.now();
-  for (;;) {
+  for (; ;) {
     await wait(interval);
     const status = await h.getJob(job.job_id);
     if (status.status === "SUCCEEDED" && status.result) {
@@ -582,7 +597,7 @@ export async function aiExecuteStream(
     }
   };
 
-  for (;;) {
+  for (; ;) {
     const { done, value } = await reader.read();
     if (done) break;
     if (state.firstByteAt === null) state.firstByteAt = performance.now();

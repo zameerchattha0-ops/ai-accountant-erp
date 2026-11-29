@@ -114,7 +114,7 @@ export default function PurchaseBillsPage() {
       );
       if (expr) query = query.or(expr);
       const { data, error: dbError, count: total } = await query;
-      if (dbError) throw dbError;
+      if (dbError) throw new Error(dbError.message || "Failed to load purchase bills.");
 
       const rawBills = (data ?? []) as unknown as BillRow[];
       const linkedOrderIds = Array.from(

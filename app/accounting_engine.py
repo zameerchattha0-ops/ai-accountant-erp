@@ -1424,11 +1424,10 @@ async def ensure_tax_payable_account(
         organization_id,
         account_name="Sales Tax Output Payable",
         account_type="LIABILITY",
-        fallback_type="CURRENT_LIABILITY",
     )
     if row and row.get("is_active") is not False:
         return row
-    rows = await a_repo.list_accounts(organization_id, account_type="LIABILITY", is_active=True)
+    rows = await a_repo.get_chart_of_accounts(organization_id, account_type="LIABILITY", is_active=True)
     for r in rows or []:
         if re.search(r"sales\s*tax|output\s*tax|gst\s*payable", r.get("name", ""), re.I):
             return r
@@ -1462,11 +1461,10 @@ async def ensure_tax_receivable_account(
         organization_id,
         account_name="Sales Tax Input Claimable",
         account_type="ASSET",
-        fallback_type="CURRENT_ASSET",
     )
     if row and row.get("is_active") is not False:
         return row
-    rows = await a_repo.list_accounts(organization_id, account_type="ASSET", is_active=True)
+    rows = await a_repo.get_chart_of_accounts(organization_id, account_type="ASSET", is_active=True)
     for r in rows or []:
         if re.search(r"sales\s*tax|input\s*tax|gst\s*receivable|tax\s*claimable", r.get("name", ""), re.I):
             return r
@@ -1498,7 +1496,7 @@ async def ensure_wht_payable_account(
     acc = await a_repo.get_account_by_code(organization_id, code=code_target)
     if acc and acc.get("is_active") is not False:
         return acc
-    rows = await a_repo.list_accounts(organization_id, account_type="LIABILITY", is_active=True)
+    rows = await a_repo.get_chart_of_accounts(organization_id, account_type="LIABILITY", is_active=True)
     for r in rows or []:
         if re.search(rf"wht.*{section}|withholding.*{section}", r.get("name", ""), re.I):
             return r
@@ -1530,7 +1528,7 @@ async def ensure_accrued_salaries_account(
     acc = await a_repo.get_account_by_code(organization_id, code="2130")
     if acc and acc.get("is_active") is not False:
         return acc
-    rows = await a_repo.list_accounts(organization_id, account_type="LIABILITY", is_active=True)
+    rows = await a_repo.get_chart_of_accounts(organization_id, account_type="LIABILITY", is_active=True)
     for r in rows or []:
         if re.search(r"accrued\s*salar|salaries\s*payable|salary\s*payable|payroll\s*payable", r.get("name", ""), re.I):
             return r

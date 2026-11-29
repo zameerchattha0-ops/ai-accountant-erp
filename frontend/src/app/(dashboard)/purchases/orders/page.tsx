@@ -93,7 +93,7 @@ export default function PurchaseOrdersPage() {
   const [expectedDate, setExpectedDate] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<LineDraft[]>([
-    { product_id: "", description: "", quantity: "1", unit_price: "", tax_amount: "0" },
+    { product_id: "", description: "", quantity: "1", unit_price: "", tax_amount: "" },
   ]);
 
   // Product Catalog for quick selection
@@ -212,7 +212,7 @@ export default function PurchaseOrdersPage() {
   }, [orders]);
 
   const handleAddLine = () => {
-    setLines([...lines, { product_id: "", description: "", quantity: "1", unit_price: "", tax_amount: "0" }]);
+    setLines([...lines, { product_id: "", description: "", quantity: "1", unit_price: "", tax_amount: "" }]);
   };
 
   const handleRemoveLine = (idx: number) => {
@@ -277,7 +277,7 @@ export default function PurchaseOrdersPage() {
       setModalOpen(false);
       setSupplierId("");
       setOrderStatus("RFQ");
-      setLines([{ product_id: "", description: "", quantity: "1", unit_price: "", tax_amount: "0" }]);
+      setLines([{ product_id: "", description: "", quantity: "1", unit_price: "", tax_amount: "" }]);
       setNotes("");
       await loadData();
     } catch (err: unknown) {
@@ -1046,8 +1046,9 @@ export default function PurchaseOrdersPage() {
                         name={`po-line-tax-${idx}`}
                         type="number"
                         step="0.01"
+                        min="0"
                         aria-label={`Line ${idx + 1} tax`}
-                        placeholder="Tax"
+                        placeholder="0.00"
                         value={line.tax_amount}
                         onChange={(e) => {
                           const updated = [...lines];
