@@ -366,27 +366,37 @@ export default function LivingDraftCard({
           {/* Action Buttons (e.g. Post to Ledger, Modify) */}
           {btnCtrl?.buttons && btnCtrl.buttons.length > 0 && (
             <div className="pt-2 flex items-center justify-end gap-2 border-t border-border-subtle">
-              {btnCtrl.buttons.map((btn) => (
-                <button
-                  key={btn.action_id}
-                  type="button"
-                  disabled={disabled || !btn.enabled}
-                  onClick={() => handleButtonClick(btn)}
-                  className={cn(
-                    "px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-2xs",
-                    btn.variant === "primary"
-                      ? "bg-ai-600 hover:bg-ai-700 text-white"
-                      : btn.variant === "secondary"
-                      ? "bg-bg-muted hover:bg-border-default text-text-primary"
-                      : "bg-bg-surface border border-border-default hover:bg-bg-muted text-text-secondary"
-                  )}
-                >
-                  {btn.action_id === "post_to_ledger" && <CheckCircle2 className="w-3.5 h-3.5" />}
-                  {btn.action_id === "modify_terms" && <Edit3 className="w-3.5 h-3.5" />}
-                  {btn.action_id === "run_scenario" && <Play className="w-3.5 h-3.5" />}
-                  <span>{btn.label}</span>
-                </button>
-              ))}
+              {btnCtrl.buttons.map((btn) => {
+                const isBtnDisabled = disabled || !btn.enabled;
+                const isPostedBtn =
+                  btn.action_id === "post_to_ledger" &&
+                  (draft.status === "posted" || draft.progression_stage === "posted");
+                return (
+                  <button
+                    key={btn.action_id}
+                    type="button"
+                    disabled={isBtnDisabled}
+                    onClick={() => handleButtonClick(btn)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 shadow-2xs",
+                      isPostedBtn
+                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default shadow-none dark:bg-emerald-950/30 dark:border-emerald-800/40 dark:text-emerald-300"
+                        : isBtnDisabled
+                        ? "bg-bg-muted text-text-muted opacity-50 cursor-not-allowed shadow-none"
+                        : btn.variant === "primary"
+                        ? "bg-ai-600 hover:bg-ai-700 text-white"
+                        : btn.variant === "secondary"
+                        ? "bg-bg-muted hover:bg-border-default text-text-primary"
+                        : "bg-bg-surface border border-border-default hover:bg-bg-muted text-text-secondary"
+                    )}
+                  >
+                    {btn.action_id === "post_to_ledger" && <CheckCircle2 className="w-3.5 h-3.5" />}
+                    {btn.action_id === "modify_terms" && <Edit3 className="w-3.5 h-3.5" />}
+                    {btn.action_id === "run_scenario" && <Play className="w-3.5 h-3.5" />}
+                    <span>{isPostedBtn ? "Posted to Ledger" : btn.label}</span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>

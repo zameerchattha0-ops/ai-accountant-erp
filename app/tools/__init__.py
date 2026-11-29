@@ -5000,11 +5000,16 @@ async def _create_purchase_order(organization_id: uuid.UUID, **kw) -> ToolResult
         terms=kw.get("terms"),
     )
     po_num = data.get("po_number") or "PO"
+    created_msg = (
+        f"Purchase order {po_num} created with status {status}."
+        if status == "ORDERED"
+        else f"Vendor RFQ {po_num} created with status {status}."
+    )
     return ToolResult(
         tool_name="create_purchase_order",
         success=True,
         data=data,
-        message=f"Purchase order / quotation {po_num} created with status {status}.",
+        message=created_msg,
     )
 
 

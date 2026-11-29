@@ -3372,7 +3372,7 @@ def plan(
 
         missing_fields=missing_fields,
 
-        expected_outcome=_outcome(intent),
+        expected_outcome=_outcome(intent, entities),
 
         extracted_entities=entities,
 
@@ -8511,11 +8511,20 @@ def _context_for_intent(intent: str) -> List[str]:
 
     return mapping.get(intent, [])
 
-def _outcome(intent: str) -> str:
+def _outcome(intent: str, entities: Optional[Dict[str, Any]] = None) -> str:
+    if intent == "create_purchase_order":
+        order_status = str(
+            (entities or {}).get("order_status")
+            or (entities or {}).get("status")
+            or "RFQ"
+        ).upper()
+        if order_status == "ORDERED":
+            return "Purchase order created with status ORDERED"
+        return "Purchase quotation (RFQ) created with status RFQ"
 
     outcomes = {
 
-        "create_purchase_order": "Purchase order / vendor quotation created with status RFQ",
+        "create_purchase_order": "Purchase quotation (RFQ) created with status RFQ",
 
         "create_quotation": "Sales quotation created and ready to send",
 

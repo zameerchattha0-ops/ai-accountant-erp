@@ -259,7 +259,7 @@ export default function AICommandBox() {
           {messages.map((msg, index) => {
             const isUser = msg.role === "user";
             const isLatestAssistant = !isUser && index === messages.length - 1;
-            const msgResponse = msg.response || (isLatestAssistant ? response : null);
+            const msgResponse = msg.response || (isLatestAssistant && !msg.streaming ? response : null);
             const livingDraft = msgResponse?.living_draft || (msgResponse?.data?.living_draft as LivingDraft);
             const isClarifyingRound = !isUser && (
               String(msgResponse?.status || "").toUpperCase() === "AWAITING_CLARIFICATION" ||

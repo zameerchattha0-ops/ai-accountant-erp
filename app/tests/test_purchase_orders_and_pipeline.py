@@ -1167,12 +1167,14 @@ async def test_direct_po_sets_ordered_status_and_invoice_card_hides_useful_life(
     po_plan = plan("Create a purchase order PO for Apex Hardware for 3 Cisco Switches at 20000 each")
     assert po_plan.intent == "create_purchase_order"
     assert po_plan.extracted_entities.get("order_status") == "ORDERED"
+    assert po_plan.expected_outcome == "Purchase order created with status ORDERED"
     po_calls = await _deterministic_mutation_calls(organization_id=org_id, execution_plan=po_plan, classification=None)
     assert po_calls and po_calls[0].tool_name == "create_purchase_order"
     assert po_calls[0].arguments["status"] == "ORDERED"
 
     rfq_plan = plan("Create an RFQ to Quantum Tech Supplies for 4 SSD Drives at 12000 each with 18% GST")
     assert rfq_plan.extracted_entities.get("order_status") == "RFQ"
+    assert rfq_plan.expected_outcome == "Purchase quotation (RFQ) created with status RFQ"
     rfq_calls = await _deterministic_mutation_calls(organization_id=org_id, execution_plan=rfq_plan, classification=None)
     assert rfq_calls and rfq_calls[0].arguments["status"] == "RFQ"
 
@@ -1183,6 +1185,7 @@ async def test_direct_po_sets_ordered_status_and_invoice_card_hides_useful_life(
             "customer_name": "Vertex Digital",
             "amount": 36000.0,
             "transaction_nature": "GOODS",
+            "payment_method": "CREDIT",
             "useful_life_years": 5,
             "depreciation_method": "STRAIGHT_LINE",
         },
@@ -1190,6 +1193,21 @@ async def test_direct_po_sets_ordered_status_and_invoice_card_hides_useful_life(
         status="completed",
     )
     assert all(f.get("label") != "Useful Life" for f in inv_prog.get("verified_facts", []))
+    inv_pm_fact = next(f for f in inv_prog.get("verified_facts", []) if f.get("label") == "Payment Method")
+    assert inv_pm_fact["value"] == "On Credit (Receivable)"
+
+    pur_prog = build_intent_progression(
+        intent="create_purchase_bill",
+        entities={
+            "supplier_name": "Tech Depot",
+            "amount": 30000.0,
+            "payment_method": "CREDIT",
+        },
+        missing_fields=[],
+        status="completed",
+    )
+    pur_pm_fact = next(f for f in pur_prog.get("verified_facts", []) if f.get("label") == "Payment Method")
+    assert pur_pm_fact["value"] == "On Credit (Payable)"
 
     draft = build_living_draft(
         intent="create_invoice",

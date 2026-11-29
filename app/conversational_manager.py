@@ -998,6 +998,14 @@ def build_intent_progression(
             val = "Bank Transfer" + (f" ({bank})" if bank else "")
         elif "CASH" in pm_str:
             val = "Cash in Hand"
+        elif "RECEIVABLE" in pm_str or (
+            "CREDIT" in pm_str
+            and intent in (
+                "create_invoice", "record_credit_sale", "record_sale",
+                "create_quotation", "convert_quotation", "create_sales_order",
+            )
+        ):
+            val = "On Credit (Receivable)"
         elif "CREDIT" in pm_str or "PAYABLE" in pm_str:
             val = "On Credit (Payable)"
         elif "CHEQUE" in pm_str:

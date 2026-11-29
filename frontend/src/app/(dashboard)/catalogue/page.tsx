@@ -625,6 +625,14 @@ export default function CataloguePage() {
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2" />
           <input
+            id="catalogue-search"
+            name="catalogue-search"
+            type="text"
+            aria-label={
+              view === "movements"
+                ? "Search movements by product name, SKU, or reference"
+                : `Search ${kind} by name or code`
+            }
             className={`${inputCls} pl-9`}
             placeholder={
               view === "movements"
