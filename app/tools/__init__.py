@@ -1034,6 +1034,9 @@ class CreatePurchaseOrderArgs(BaseModel):
     transaction_nature: Optional[str] = Field(None, description="Optional transaction nature (e.g. INVENTORY)")
     notes: Optional[str] = Field(None, description="Notes")
     terms: Optional[str] = Field(None, description="Terms & conditions")
+    tax_amount: Optional[float] = Field(None, description="Optional total tax amount across lines")
+    tax_rate_percent: Optional[float] = Field(None, description="Optional sales tax rate percentage (e.g. 18)")
+    tax_rate: Optional[float] = Field(None, description="Alias for tax_rate_percent")
 
 
 class GetPurchaseOrderArgs(BaseModel):
@@ -1983,8 +1986,9 @@ async def _link_products_to_items(
     """
 
     from app.catalogue_matching import exact_name_match, llm_match_catalogue_item
+    from app.services import purchase_order_service
 
-
+    cached_org_products: Optional[List[Dict[str, Any]]] = None
 
     for item in items or ():
 
@@ -2021,6 +2025,32 @@ async def _link_products_to_items(
         # Exact-name floor first — the safest link, no model needed.
 
         chosen = await exact_name_match(name, hits)
+
+        if not (chosen and chosen.get("id")):
+            singular = purchase_order_service._singularize_phrase(name)
+            if not hits and singular and singular != purchase_order_service._normalize_text(name):
+                try:
+                    hits = await product_service.search(
+                        organization_id, query=singular, limit=25
+                    ) or []
+                except Exception:
+                    hits = []
+
+            tracked = [p for p in hits if p.get("is_stock_tracked")]
+            chosen = purchase_order_service._match_catalogue_product_for_line(
+                {"description": name}, tracked
+            )
+
+            if not (chosen and chosen.get("id")) and not tracked:
+                if cached_org_products is None:
+                    cached_org_products = await purchase_order_service._load_org_products_safe(organization_id)
+                tracked_org = [
+                    p for p in cached_org_products
+                    if p.get("is_active", True) is not False and p.get("is_stock_tracked")
+                ]
+                chosen = purchase_order_service._match_catalogue_product_for_line(
+                    {"description": name}, tracked_org
+                )
 
         if not (chosen and chosen.get("id")):
 
@@ -2282,6 +2312,20 @@ async def _record_cash_sale(organization_id: uuid.UUID, **kw) -> ToolResult:
 
 
     customer_id = kw.get("customer_id")
+    if isinstance(customer_id, str) and customer_id.strip():
+        customer_id = uuid.UUID(customer_id)
+    elif not customer_id and kw.get("customer_name"):
+        cname = str(kw["customer_name"]).strip()
+        try:
+            c_hits = await customer_service.search(organization_id, query=cname, limit=5) or []
+            c_exact = next((c for c in c_hits if (c.get("name") or "").strip().lower() == cname.lower()), None)
+            if c_exact:
+                customer_id = c_exact["id"]
+            else:
+                c_new = await customer_service.create(organization_id, name=cname)
+                customer_id = c_new["id"]
+        except Exception:
+            customer_id = None
 
     # Stock-tracked lines the customer actually bought.  PERPETUAL INVENTORY:
 
@@ -2338,6 +2382,16 @@ async def _record_cash_sale(organization_id: uuid.UUID, **kw) -> ToolResult:
             log.warning("tools.record_cash_sale.product_link_failed",
 
                         error=str(exc)[:200])
+
+    try:
+        from app.services.purchase_order_service import format_items_summary
+
+        cs_sum = format_items_summary(items)
+        cust_label = str(kw.get("customer_name") or "").strip()
+        if cs_sum and (description.startswith("Cash sale") or description == "Cash sale"):
+            description = f"Cash sale — {cs_sum}" + (f" ({cust_label})" if cust_label else "")
+    except Exception:
+        pass
 
     result = await record_cash_sale(
 
@@ -2977,11 +3031,16 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
             created = await customer_service.create(organization_id, name=cname)
             kw["customer_id"] = uuid.UUID(str(created["id"]))
 
-    desc = kw.pop("description", None) or kw.pop("item_description", None) or "Sales"
+    desc = kw.pop("item_description", None) or kw.pop("description", None) or "Sales"
     amount = kw.pop("amount", None)
+    raw_qty = kw.pop("quantity", None)
     if not kw.get("items") and (kw.get("total") or amount):
         tot = float(kw.get("total") or amount or 0.0)
-        kw["items"] = [{"description": desc, "quantity": 1.0, "unit_price": tot, "total": tot}]
+        try:
+            qty_v = float(raw_qty) if raw_qty is not None and float(raw_qty) > 0 else 1.0
+        except (TypeError, ValueError):
+            qty_v = 1.0
+        kw["items"] = [{"description": desc, "quantity": qty_v, "unit_price": round(tot / qty_v, 2), "total": tot}]
         kw["total"] = tot
         kw["subtotal"] = tot
 
@@ -3029,6 +3088,20 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
     amount = float(data.get("total", 0))
 
     if amount > 0:
+        inv_desc = f"Invoice {data.get('invoice_number', data.get('id', ''))}"
+        try:
+            from app.services.purchase_order_service import format_items_summary
+
+            inv_items_summary = format_items_summary(kw.get("items") or data.get("items"))
+            cust_label = ""
+            if kw.get("customer_id"):
+                cust_row = await customer_service.get(organization_id, customer_id=uuid.UUID(str(kw["customer_id"])))
+                cust_label = str((cust_row or {}).get("name") or "").strip()
+            parts = [p for p in (inv_items_summary, f"({cust_label})" if cust_label else None) if p]
+            if parts:
+                inv_desc = f"{inv_desc} — {' '.join(parts)}"
+        except Exception:
+            pass
 
         journal_result = await auto_journal(
 
@@ -3042,7 +3115,7 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
 
             transaction_date=data.get("invoice_date", ""),
 
-            description=f"Invoice {data.get('invoice_number', data.get('id', ''))}",
+            description=inv_desc,
 
             customer_id=kw.get("customer_id"),
 
@@ -3154,7 +3227,7 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
 
                 movement_date=data.get("invoice_date"),
 
-                description=f"Invoice {data.get('invoice_number', data.get('id', ''))}",
+                description=inv_desc,
 
             )
 
@@ -3743,6 +3816,20 @@ async def _create_purchase_bill(organization_id: uuid.UUID, **kw) -> ToolResult:
         data["inventory_account_created"] = True
 
     if amount > 0:
+        bill_desc = f"Purchase bill {data.get('bill_number', data.get('id', ''))}"
+        try:
+            from app.services.purchase_order_service import format_items_summary
+
+            b_items_summary = format_items_summary(kw.get("items") or data.get("items"))
+            sup_label = ""
+            if kw.get("supplier_id"):
+                sup_row = await supplier_service.get(organization_id, supplier_id=uuid.UUID(str(kw["supplier_id"])))
+                sup_label = str((sup_row or {}).get("name") or "").strip()
+            parts = [p for p in (b_items_summary, f"({sup_label})" if sup_label else None) if p]
+            if parts:
+                bill_desc = f"{bill_desc} — {' '.join(parts)}"
+        except Exception:
+            pass
 
         journal_result = await auto_journal(
 
@@ -3756,7 +3843,7 @@ async def _create_purchase_bill(organization_id: uuid.UUID, **kw) -> ToolResult:
 
             transaction_date=data.get("bill_date", ""),
 
-            description=f"Purchase bill {data.get('bill_number', data.get('id', ''))}",
+            description=bill_desc,
 
             supplier_id=kw.get("supplier_id"),
 
@@ -4795,44 +4882,110 @@ async def _create_purchase_order(organization_id: uuid.UUID, **kw) -> ToolResult
     supplier_id = kw.get("supplier_id")
     supplier_name = kw.get("supplier_name") or kw.get("party_name") or kw.get("counterparty")
     if not supplier_id and supplier_name:
-        supp_matches = await supplier_service.search(organization_id, query=supplier_name)
-        if supp_matches:
-            supplier_id = supp_matches[0]["id"]
+        supp_str = str(supplier_name).strip()
+        supp_matches = await supplier_service.search(organization_id, query=supp_str, limit=10) or []
+        exact_supp = next(
+            (s for s in supp_matches if (s.get("name") or "").strip().lower() == supp_str.lower()),
+            None,
+        )
+        if exact_supp:
+            supplier_id = exact_supp["id"]
         else:
-            new_supp = await supplier_service.create(organization_id, name=supplier_name)
+            new_supp = await supplier_service.create(organization_id, name=supp_str)
             supplier_id = new_supp["id"]
 
     if supplier_id and not isinstance(supplier_id, uuid.UUID):
         supplier_id = uuid.UUID(str(supplier_id))
 
-    raw_items = kw.get("items") or []
+    raw_items = [dict(it) for it in (kw.get("items") or []) if isinstance(it, dict)]
     if not raw_items:
         p_name = kw.get("product_name") or kw.get("item_name") or kw.get("description") or "Item"
         qty = kw.get("quantity") or 1
         price = kw.get("unit_price") or kw.get("price") or kw.get("amount") or 0
+        try:
+            qty_num = float(qty) if qty is not None else 1.0
+        except (TypeError, ValueError):
+            qty_num = 1.0
+        try:
+            price_num = float(price) if price is not None else 0.0
+        except (TypeError, ValueError):
+            price_num = 0.0
         raw_items = [{
             "description": p_name,
-            "quantity": float(qty) if str(qty).replace(".", "").isdigit() else 1,
-            "unit_price": float(price) if str(price).replace(".", "").isdigit() else 0,
+            "quantity": qty_num if qty_num > 0 else 1.0,
+            "unit_price": price_num if price_num >= 0 else 0.0,
         }]
 
+    # Resolve explicit header/line sales tax cleanly when specified in PO/RFQ
+    header_tax_rate = kw.get("tax_rate_percent") if kw.get("tax_rate_percent") is not None else kw.get("tax_rate")
+    header_tax_amt = kw.get("tax_amount")
+    if header_tax_amt is not None:
+        try:
+            remaining_tax = round(float(header_tax_amt), 2)
+        except (TypeError, ValueError):
+            remaining_tax = 0.0
+        subtotals = [
+            round(float(it.get("quantity") or 1.0) * float(it.get("unit_price") or 0.0), 2)
+            for it in raw_items
+        ]
+        total_sub = sum(subtotals)
+        if remaining_tax > 0 and not any(float(it.get("tax_amount") or 0.0) > 0 for it in raw_items):
+            for idx, it in enumerate(raw_items):
+                if idx == len(raw_items) - 1:
+                    it["tax_amount"] = round(remaining_tax, 2)
+                elif total_sub > 0:
+                    share = round(float(header_tax_amt) * (subtotals[idx] / total_sub), 2)
+                    it["tax_amount"] = share
+                    remaining_tax = round(remaining_tax - share, 2)
+                else:
+                    it["tax_amount"] = 0.0
+    elif header_tax_rate is not None:
+        try:
+            rate_val = float(header_tax_rate)
+        except (TypeError, ValueError):
+            rate_val = 0.0
+        if rate_val > 0:
+            for it in raw_items:
+                if float(it.get("tax_amount") or 0.0) <= 0:
+                    line_sub = float(it.get("quantity") or 1.0) * float(it.get("unit_price") or 0.0)
+                    it["tax_amount"] = round(line_sub * (rate_val / 100.0), 2)
+
     is_inventory = kw.get("transaction_nature") == "INVENTORY" or any(item.get("is_inventory") for item in raw_items)
+    org_products = await purchase_order_service._load_org_products_safe(organization_id)
     for item in raw_items:
-        desc = item.get("description") or item.get("product_name")
+        desc = str(item.get("description") or item.get("product_name") or "").strip()
+        if desc and not item.get("description"):
+            item["description"] = desc
         if desc and not item.get("product_id"):
-            prod_matches = await product_service.search_products(organization_id, query=desc)
-            if prod_matches:
-                item["product_id"] = prod_matches[0]["id"]
-            elif is_inventory:
+            matched = purchase_order_service._match_catalogue_product_for_line(
+                {"description": desc}, org_products
+            )
+            if not matched:
+                # Fallback search in case _load_org_products_safe is mocked empty in unit tests
+                try:
+                    hits = await product_service.search(organization_id, query=desc, limit=10) or []
+                    matched = purchase_order_service._match_catalogue_product_for_line(
+                        {"description": desc}, hits
+                    )
+                except Exception:
+                    matched = None
+            if matched and matched.get("id"):
+                item["product_id"] = matched["id"]
+            elif is_inventory or not purchase_order_service._looks_like_service(desc):
                 cost_p = float(item.get("unit_price") or item.get("cost_price") or 0.0)
-                new_prod = await product_service.create_product(
-                    organization_id,
-                    name=desc,
-                    unit_price=0.0,
-                    cost_price=cost_p,
-                    is_inventory=True,
-                )
-                item["product_id"] = new_prod["id"]
+                try:
+                    new_prod = await product_service.create(
+                        organization_id,
+                        name=desc,
+                        unit_price=0.0,
+                        cost_price=cost_p,
+                        is_stock_tracked=True,
+                    )
+                    if new_prod and new_prod.get("id"):
+                        item["product_id"] = new_prod["id"]
+                        org_products.append(new_prod)
+                except Exception as exc:
+                    log.warning("tools.create_purchase_order.product_create_failed", item=desc, error=str(exc)[:200])
 
     status = str(kw.get("status") or "RFQ").upper()
     order_date = kw.get("order_date") or kw.get("date")

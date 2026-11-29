@@ -41,6 +41,41 @@ def _normalize_text(value: Any) -> str:
     return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
 
+def format_items_summary(items: Optional[List[Dict[str, Any]]], *, max_items: int = 2) -> Optional[str]:
+    """Render a crisp, human-readable item summary (e.g. '2 × Switch, 5 × Cable (+1 more)')."""
+    if not items:
+        return None
+    parts: List[str] = []
+    valid_count = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        desc = str(it.get("description") or "").strip()
+        if not desc:
+            continue
+        valid_count += 1
+        if len(parts) < max_items:
+            try:
+                qty_raw = float(it.get("quantity") or 0)
+            except (TypeError, ValueError):
+                qty_raw = 0.0
+            if qty_raw > 0:
+                qty_str = str(int(qty_raw)) if qty_raw == int(qty_raw) else f"{qty_raw:g}"
+                parts.append(f"{qty_str} × {desc}")
+            else:
+                parts.append(desc)
+    if not parts:
+        return None
+    summary = ", ".join(parts)
+    remaining = valid_count - len(parts)
+    if remaining > 0:
+        summary = f"{summary} (+{remaining} more)"
+    return summary
+
+
+_format_items_summary = format_items_summary
+
+
 def _singularize_phrase(text: str) -> str:
     words = []
     for tok in _normalize_text(text).split():
@@ -358,9 +393,13 @@ async def _create_accrual_bill_and_post_je(
         if exp_acc_id and debit_amt > 0:
             bucket = debit_buckets.setdefault(
                 exp_acc_id,
-                {"account_id": exp_acc_id, "label": acc_label, "amount": 0.0},
+                {"account_id": exp_acc_id, "label": acc_label, "amount": 0.0, "items": []},
             )
             bucket["amount"] = round(bucket["amount"] + debit_amt, 2)
+            bucket["items"].append({
+                "description": l.get("description") or "Item",
+                "quantity": qty,
+            })
 
         bill_items.append({
             "description": l.get("description") or "Item",
@@ -372,6 +411,9 @@ async def _create_accrual_bill_and_post_je(
             "tax_amount": line_tax,
         })
 
+    all_items_summary = format_items_summary(prepared_lines)
+    doc_verb = "GRN Receipt" if str(ref_number or "").upper().startswith("GRN-") else "Purchase Bill"
+
     journal_payload: Optional[Dict[str, Any]] = None
     if ap_acc and ap_acc.get("id") and debit_buckets and gross_total > 0:
         je_lines: List[Dict[str, Any]] = []
@@ -381,9 +423,15 @@ async def _create_accrual_bill_and_post_je(
             if amt <= 0:
                 continue
             debit_sum = round(debit_sum + amt, 2)
+            bucket_summary = format_items_summary(info.get("items"))
+            line_desc = (
+                f"{info['label']}: {bucket_summary} — {supplier_name} ({ref_number})"
+                if bucket_summary
+                else f"{info['label']} — {ref_number} ({supplier_name})"
+            )
             je_lines.append({
                 "account_id": acc_id,
-                "description": f"{info['label']} — {ref_number} ({supplier_name})",
+                "description": line_desc,
                 "debit": amt,
                 "credit": 0,
                 "supplier_id": str(supplier_id),
@@ -391,9 +439,10 @@ async def _create_accrual_bill_and_post_je(
 
         if claimable_tax > 0 and tax_acc and tax_acc.get("id"):
             debit_sum = round(debit_sum + claimable_tax, 2)
+            tax_subject = all_items_summary or ref_number
             je_lines.append({
                 "account_id": str(tax_acc["id"]),
-                "description": f"Input Sales Tax Claimable — {ref_number} ({supplier_name})",
+                "description": f"Input Sales Tax Claimable on {tax_subject} — {supplier_name} ({ref_number})",
                 "debit": claimable_tax,
                 "credit": 0,
                 "supplier_id": str(supplier_id),
@@ -408,14 +457,19 @@ async def _create_accrual_bill_and_post_je(
         if abs(debit_sum - gross_total) <= 0.01:
             je_lines.append({
                 "account_id": str(ap_acc["id"]),
-                "description": f"Accounts Payable — {ref_number} ({supplier_name})",
+                "description": f"Accounts Payable to {supplier_name} ({all_items_summary or ref_number}) — {ref_number}",
                 "debit": 0,
                 "credit": gross_total,
                 "supplier_id": str(supplier_id),
             })
+            je_header_desc = (
+                f"{doc_verb}: {all_items_summary} — {supplier_name} ({ref_number})"
+                if all_items_summary
+                else f"GRN Accrual — {ref_number} ({supplier_name})"
+            )
             journal_payload = {
                 "transaction_date": bill_date,
-                "description": f"GRN Accrual — {ref_number} ({supplier_name})",
+                "description": je_header_desc,
                 "reference": ref_number,
                 "currency_code": currency_code,
                 "lines": je_lines,
@@ -456,6 +510,8 @@ async def _load_chain_context(organization_id: uuid.UUID) -> Dict[str, Any]:
     all_bills: List[Dict[str, Any]] = []
     all_payments: List[Dict[str, Any]] = []
     all_allocs: List[Dict[str, Any]] = []
+    all_order_items: List[Dict[str, Any]] = []
+    all_bill_items: List[Dict[str, Any]] = []
     suppliers_map: Dict[str, Dict[str, Any]] = {}
     try:
         all_orders = await fetch_many(
@@ -513,6 +569,41 @@ async def _load_chain_context(organization_id: uuid.UUID) -> Dict[str, Any]:
     except Exception:
         suppliers_map = {}
 
+    if all_orders:
+        try:
+            all_order_items = await fetch_many(
+                "purchase_order_items",
+                filters={"organization_id": str(organization_id)},
+                select="id,purchase_order_id,product_id,description,quantity,unit_price,tax_amount,line_total,line_number",
+                order="line_number.asc",
+                limit=1500,
+            )
+        except Exception:
+            all_order_items = []
+    if all_bills:
+        try:
+            all_bill_items = await fetch_many(
+                "purchase_bill_items",
+                filters={"organization_id": str(organization_id)},
+                select="id,bill_id,product_id,description,quantity,unit_price,tax_amount,line_total,line_number",
+                order="line_number.asc",
+                limit=1500,
+            )
+        except Exception:
+            all_bill_items = []
+
+    order_items_by_order_id: Dict[str, List[Dict[str, Any]]] = {}
+    for it in all_order_items:
+        poid = str(it.get("purchase_order_id") or "")
+        if poid:
+            order_items_by_order_id.setdefault(poid, []).append(it)
+
+    bill_items_by_bill_id: Dict[str, List[Dict[str, Any]]] = {}
+    for bit in all_bill_items:
+        bid_k = str(bit.get("bill_id") or "")
+        if bid_k:
+            bill_items_by_bill_id.setdefault(bid_k, []).append(bit)
+
     orders_by_id = {str(o["id"]): o for o in all_orders if o.get("id")}
     bills_by_id = {str(b["id"]): b for b in all_bills if b.get("id")}
     bills_by_order_id: Dict[str, Dict[str, Any]] = {}
@@ -535,9 +626,11 @@ async def _load_chain_context(organization_id: uuid.UUID) -> Dict[str, Any]:
     return {
         "orders": all_orders,
         "orders_by_id": orders_by_id,
+        "order_items_by_order_id": order_items_by_order_id,
         "bills": all_bills,
         "bills_by_id": bills_by_id,
         "bills_by_order_id": bills_by_order_id,
+        "bill_items_by_bill_id": bill_items_by_bill_id,
         "payments": all_payments,
         "payments_by_id": payments_by_id,
         "payments_by_bill_id": payments_by_bill_id,
@@ -753,6 +846,18 @@ def _enrich_order_row(
         enriched["payment_number"] = None
 
     enriched["is_promoted"] = bool(enriched.get("promoted_to_order_id") or enriched.get("promoted_to_bill_id"))
+    order_items_map = ctx.get("order_items_by_order_id") or {}
+    row_items = (
+        order_items_map.get(oid)
+        or enriched.get("items")
+        or (order_items_map.get(str(enriched.get("parent_order_id") or "")))
+        or (order_items_map.get(str(enriched.get("source_po_id") or "")))
+        or (order_items_map.get(str(enriched.get("source_rfq_id") or "")))
+        or []
+    )
+    summary_text = format_items_summary(row_items) or enriched.get("item_summary")
+    enriched["item_summary"] = summary_text
+    enriched["description"] = summary_text or enriched.get("notes")
     enriched["chain"] = _build_chain_nodes(
         current_id=oid,
         orders_by_id=orders_by_id,
@@ -821,6 +926,17 @@ async def list_orders(
             payments_by_bill_id=payments_by_bill_id,
             start_bill=b,
         )
+        bill_items_map = ctx.get("bill_items_by_bill_id") or {}
+        order_items_map = ctx.get("order_items_by_order_id") or {}
+        proj_items = (
+            bill_items_map.get(bid)
+            or order_items_map.get(str(b.get("source_grn_id") or ""))
+            or order_items_map.get(str(b.get("source_po_id") or ""))
+            or order_items_map.get(str(b.get("source_rfq_id") or ""))
+            or order_items_map.get(str(b.get("source_order_id") or ""))
+            or []
+        )
+        proj_item_summary = format_items_summary(proj_items)
         proj = {
             "id": bid,
             "organization_id": str(organization_id),
@@ -848,6 +964,8 @@ async def list_orders(
             "total": float(b.get("total") or 0.0),
             "notes": b.get("notes"),
             "terms": None,
+            "item_summary": proj_item_summary,
+            "description": proj_item_summary or b.get("notes"),
             "source_order_id": b.get("source_order_id"),
             "source_grn_id": b.get("source_grn_id"),
             "source_po_id": b.get("source_po_id"),
@@ -864,7 +982,8 @@ async def list_orders(
             q_low = query.lower()
             haystack = " ".join(
                 str(x or "") for x in (
-                    proj["po_number"], proj["supplier_name"], proj.get("payment_number"),
+                    proj["po_number"], proj["supplier_name"], proj.get("item_summary"),
+                    proj.get("notes"), proj.get("payment_number"),
                     proj.get("source_grn_number"), proj.get("source_po_number"), proj.get("source_rfq_number"),
                 )
             ).lower()
@@ -915,6 +1034,7 @@ async def get_order_with_items(
             payments_by_bill_id=ctx.get("payments_by_bill_id"),
             start_bill=bill,
         )
+        bill_summary = format_items_summary(bill_items)
         return {
             **bill,
             "po_number": bill.get("bill_number") or "PUR",
@@ -931,6 +1051,8 @@ async def get_order_with_items(
             "status": "BILLED",
             "order_date": bill.get("bill_date"),
             "items": bill_items,
+            "item_summary": bill_summary,
+            "description": bill_summary or bill.get("notes"),
             "supplier": sup,
             "supplier_name": (sup or {}).get("name") or "—",
             "chain": chain,
@@ -939,6 +1061,9 @@ async def get_order_with_items(
     items = await po_repo.get_purchase_order_items(organization_id, order_id=order_id)
     enriched = _enrich_order_row(order, ctx=ctx)
     enriched["items"] = items
+    order_summary = enriched.get("item_summary") or format_items_summary(items)
+    enriched["item_summary"] = order_summary
+    enriched["description"] = order_summary or enriched.get("notes")
 
     if enriched.get("supplier_id"):
         sup = await supplier_service.get(organization_id, supplier_id=uuid.UUID(str(enriched["supplier_id"])))
@@ -1266,6 +1391,77 @@ async def transition_order_status(
 
     current_status = str(order.get("status") or "").upper()
     target_status = str(new_status or "").upper()
+    norm_pm_top = normalize_po_payment_method(payment_method)
+
+    # Support settling an existing OPEN credit bill directly from the Orders / Billed view
+    if (
+        order.get("record_type") == "BILL"
+        and current_status == "BILLED"
+        and target_status in ("BILLED", "PAID")
+    ):
+        bill_stat = str(order.get("bill_status") or "").upper()
+        if bill_stat == "PAID" or order.get("payment_id"):
+            return order
+        if norm_pm_top not in ("BANK_TRANSFER", "CASH", "CHEQUE", "CARD"):
+            raise ValueError("Specify Bank or Cash payment method to record payment against this Open bill.")
+        from app.services import payment_service
+
+        supp_id_raw = order.get("supplier_id")
+        if not supp_id_raw:
+            raise ValueError("A supplier is required before settling a Purchase Bill.")
+        bill_tot = float(order.get("total") or 0.0)
+        bill_paid = float(order.get("amount_paid") or 0.0)
+        due_amount = round(max(0.0, bill_tot - bill_paid), 2)
+        if due_amount <= 0.01:
+            return order
+        bill_summary = format_items_summary(order.get("items"))
+        note_suffix = f" ({bill_summary})" if bill_summary else ""
+        created_payment = await payment_service.record_supplier_payment(
+            organization_id=organization_id,
+            supplier_id=uuid.UUID(str(supp_id_raw)),
+            amount=due_amount,
+            payment_date=payment_date or date.today().isoformat(),
+            payment_method=norm_pm_top,
+            currency_code=str(order.get("currency_code") or "PKR"),
+            bank_account_id=bank_account_id,
+            cash_account_id=cash_account_id,
+            bank_name=bank_name,
+            reference=payment_reference or order.get("po_number"),
+            notes=f"Settlement for {order.get('po_number')}{note_suffix}",
+            bill_id=order_id,
+            wht_rate_percent=wht_rate_percent,
+            wht_amount=wht_amount,
+            created_by=created_by,
+        )
+        pay_uuid = uuid.UUID(str(created_payment["id"])) if created_payment and created_payment.get("id") else None
+        resolved_bank_id = bank_account_id or (
+            uuid.UUID(str(created_payment["bank_account_id"]))
+            if created_payment and created_payment.get("bank_account_id")
+            else None
+        )
+        resolved_cash_id = cash_account_id or (
+            uuid.UUID(str(created_payment["cash_account_id"]))
+            if created_payment and created_payment.get("cash_account_id")
+            else None
+        )
+        linked_ord_id = order.get("source_grn_id") or order.get("source_order_id") or order.get("source_po_id")
+        if linked_ord_id and pay_uuid:
+            try:
+                await po_repo.mark_purchase_order_promoted(
+                    organization_id,
+                    order_id=uuid.UUID(str(linked_ord_id)),
+                    payment_id=pay_uuid,
+                    payment_method=norm_pm_top,
+                    bank_account_id=resolved_bank_id,
+                    cash_account_id=resolved_cash_id,
+                )
+            except Exception:
+                pass
+        result = await get_order_with_items(organization_id, order_id=order_id) or {}
+        if created_payment:
+            result["created_payment"] = created_payment
+        result["payment_method"] = norm_pm_top
+        return result
 
     if current_status == target_status:
         return order
@@ -1463,6 +1659,10 @@ async def transition_order_status(
             bill_paid = float(created_bill.get("amount_paid") or 0.0)
             due_amount = round(max(0.0, bill_tot - bill_paid), 2)
             if due_amount > 0.01:
+                order_item_summary = format_items_summary(order.get("items"))
+                pmt_notes = f"Settlement for {created_bill.get('bill_number')} ({order.get('po_number')})"
+                if order_item_summary:
+                    pmt_notes = f"{pmt_notes} — {order_item_summary}"
                 try:
                     created_payment = await payment_service.record_supplier_payment(
                         organization_id=organization_id,
@@ -1475,7 +1675,7 @@ async def transition_order_status(
                         cash_account_id=cash_account_id,
                         bank_name=bank_name,
                         reference=payment_reference or created_bill.get("bill_number") or order.get("po_number"),
-                        notes=f"Settlement for {created_bill.get('bill_number')} ({order.get('po_number')})",
+                        notes=pmt_notes,
                         bill_id=bill_id,
                         wht_rate_percent=wht_rate_percent,
                         wht_amount=wht_amount,

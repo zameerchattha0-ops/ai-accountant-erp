@@ -2302,6 +2302,10 @@ def _invoice_fast_path_call(
 
     }
 
+    for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode"):
+        if entities.get(_tk) is not None:
+            params[_tk] = entities[_tk]
+
     return params
 
 
@@ -2401,8 +2405,9 @@ async def _catalog_unmatched_names(
     """
 
     from app.services import product_service, service_service
+    from app.services import purchase_order_service
 
-
+    cached_org_products: Optional[List[Dict[str, Any]]] = None
 
     unmatched: List[str] = []
 
@@ -2422,6 +2427,17 @@ async def _catalog_unmatched_names(
             str(r.get("name", "")).strip().lower() == name.lower()
             for r in rows
         )
+        if not is_matched and nature != "SERVICE":
+            if purchase_order_service._match_catalogue_product_for_line({"description": name}, rows):
+                is_matched = True
+            else:
+                if cached_org_products is None:
+                    cached_org_products = await purchase_order_service._load_org_products_safe(organization_id)
+                if purchase_order_service._match_catalogue_product_for_line(
+                    {"description": name},
+                    [p for p in cached_org_products if p.get("is_active", True) is not False],
+                ):
+                    is_matched = True
         if not is_matched and getattr(settings, "semantic_catalog_reconciler_enabled", False):
             try:
                 from app.catalog_reconciler import reconcile_catalog_item
@@ -2558,8 +2574,9 @@ async def _link_or_create_catalog_items(
     entries when (and only when) the user confirmed the catalog check."""
 
     from app.services import product_service, service_service
+    from app.services import purchase_order_service
 
-
+    cached_org_products: Optional[List[Dict[str, Any]]] = None
 
     nature = str(entities.get("transaction_nature") or "").upper()
 
@@ -2594,6 +2611,18 @@ async def _link_or_create_catalog_items(
             None,
 
         )
+
+        if not exact and nature != "SERVICE":
+            exact = purchase_order_service._match_catalogue_product_for_line(
+                {"description": name}, rows
+            )
+            if not exact:
+                if cached_org_products is None:
+                    cached_org_products = await purchase_order_service._load_org_products_safe(organization_id)
+                exact = purchase_order_service._match_catalogue_product_for_line(
+                    {"description": name},
+                    [p for p in cached_org_products if p.get("is_active", True) is not False],
+                )
 
         if exact:
 
@@ -2634,6 +2663,8 @@ async def _link_or_create_catalog_items(
                     name=name,
 
                     unit_price=float(item.get("unit_price") or 0),
+
+                    is_stock_tracked=not purchase_order_service._looks_like_service(name),
 
                 )
 
@@ -3241,16 +3272,27 @@ async def _deterministic_mutation_calls(
             "supplier_name": str(supp_name).strip() if supp_name else None,
             "status": str(entities.get("order_status") or entities.get("status") or "RFQ").upper(),
         }
+        if isinstance(entities.get("line_items"), list) and entities["line_items"]:
+            args["items"] = entities["line_items"]
+        elif isinstance(entities.get("items"), list) and entities["items"]:
+            args["items"] = entities["items"]
         if p_name:
             args["product_name"] = str(p_name).strip()
-            args["quantity"] = float(qty) if str(qty).replace(".", "").isdigit() else 1
+            try:
+                args["quantity"] = float(qty) if qty is not None else 1.0
+            except (TypeError, ValueError):
+                args["quantity"] = 1.0
             if price is not None and float(price or 0) > 0:
                 args["unit_price"] = float(price)
         if entities.get("transaction_date") or entities.get("order_date"):
             args["order_date"] = str(entities.get("transaction_date") or entities.get("order_date"))
         if entities.get("transaction_nature"):
             args["transaction_nature"] = str(entities.get("transaction_nature")).upper()
-        if supp_name and (p_name or entities.get("items")):
+        if entities.get("tax_amount") is not None:
+            args["tax_amount"] = float(entities["tax_amount"])
+        if entities.get("tax_rate_percent") is not None or entities.get("tax_rate") is not None:
+            args["tax_rate_percent"] = float(entities.get("tax_rate_percent") if entities.get("tax_rate_percent") is not None else entities.get("tax_rate"))
+        if supp_name and (p_name or args.get("items")):
             return [ToolCall(tool_name="create_purchase_order", arguments=args)]
 
     if execution_plan.intent in ("create_invoice", "record_credit_sale"):
@@ -17080,31 +17122,62 @@ async def resume_with_clarification(
             elif intent in ("record_cash_sale", "cash_sale"):
                 amt = float(merged_entities.get("amount") or merged_entities.get("total") or 0.0)
                 dt = merged_entities.get("transaction_date") or date.today().isoformat()
-                single_hop_call = ToolCall(tool_name="record_cash_sale", arguments={
+                item_desc = str(
+                    merged_entities.get("item_description")
+                    or merged_entities.get("description")
+                    or "Cash sale"
+                ).strip()
+                cs_args: Dict[str, Any] = {
                     "amount": amt,
                     "transaction_date": dt,
-                    "description": str(merged_entities.get("description") or "Cash sale").strip(),
-                })
+                    "description": str(merged_entities.get("description") or item_desc).strip(),
+                }
+                if merged_entities.get("item_description"):
+                    cs_args["item_description"] = str(merged_entities["item_description"]).strip()
+                if merged_entities.get("quantity"):
+                    cs_args["quantity"] = float(merged_entities["quantity"])
+                if isinstance(merged_entities.get("line_items"), list) and merged_entities["line_items"]:
+                    cs_args["items"] = merged_entities["line_items"]
+                if merged_entities.get("customer_name") or merged_entities.get("name"):
+                    cs_args["customer_name"] = str(merged_entities.get("customer_name") or merged_entities.get("name")).strip()
+                for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode"):
+                    if merged_entities.get(_tk) is not None:
+                        cs_args[_tk] = merged_entities[_tk]
+                single_hop_call = ToolCall(tool_name="record_cash_sale", arguments=cs_args)
 
             elif intent in ("create_invoice", "record_sale", "invoice", "sale"):
                 amt = float(merged_entities.get("amount") or merged_entities.get("total") or 0.0)
                 party = merged_entities.get("customer_name") or merged_entities.get("name")
                 dt = merged_entities.get("transaction_date") or merged_entities.get("invoice_date") or date.today().isoformat()
-                desc = merged_entities.get("description") or merged_entities.get("item_description") or "Sales"
+                desc = merged_entities.get("item_description") or merged_entities.get("description") or "Sales"
+                raw_q = merged_entities.get("quantity")
+                try:
+                    qty = float(raw_q) if raw_q is not None and float(raw_q) > 0 else 1.0
+                except (TypeError, ValueError):
+                    qty = 1.0
                 if party and amt > 0:
-                    single_hop_call = ToolCall(tool_name="create_invoice", arguments={
+                    inv_items = (
+                        merged_entities["line_items"]
+                        if isinstance(merged_entities.get("line_items"), list) and merged_entities["line_items"]
+                        else [{
+                            "description": str(desc).strip(),
+                            "quantity": qty,
+                            "unit_price": round(amt / qty, 2),
+                            "total": amt,
+                        }]
+                    )
+                    inv_args: Dict[str, Any] = {
                         "customer_name": str(party).strip(),
                         "total": amt,
                         "subtotal": amt,
                         "invoice_date": dt,
                         "description": str(desc).strip(),
-                        "items": [{
-                            "description": str(desc).strip(),
-                            "quantity": 1.0,
-                            "unit_price": amt,
-                            "total": amt,
-                        }],
-                    })
+                        "items": inv_items,
+                    }
+                    for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode"):
+                        if merged_entities.get(_tk) is not None:
+                            inv_args[_tk] = merged_entities[_tk]
+                    single_hop_call = ToolCall(tool_name="create_invoice", arguments=inv_args)
 
             elif intent in ("record_customer_receipt", "record_receipt", "receipt"):
                 amt = float(merged_entities.get("amount") or 0.0)

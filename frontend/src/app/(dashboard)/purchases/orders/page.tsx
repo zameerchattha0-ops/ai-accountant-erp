@@ -13,6 +13,7 @@ import {
   ArrowRight,
   GitBranch,
   ExternalLink,
+  CreditCard,
 } from "lucide-react";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { formatCurrency } from "@/lib/utils/currency";
@@ -34,9 +35,12 @@ import {
   type CatalogueItem,
 } from "@/lib/api/client";
 import {
+  countBilledSubStatuses,
   filterPurchaseOrdersForTab,
-  isOriginatingRfq,
-  resolveRfqCurrentStage,
+  isOriginatingThread,
+  resolveBilledSubStatus,
+  resolveThreadCurrentStage,
+  type BilledSubFilter,
 } from "@/lib/utils/procurementStages";
 
 const inputCls =
@@ -76,6 +80,7 @@ export default function PurchaseOrdersPage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [billedSubFilter, setBilledSubFilter] = useState<BilledSubFilter>("ALL");
   const [rowBusy, setRowBusy] = useState<string | null>(null);
   const [transitionBanner, setTransitionBanner] = useState<{
     message: string;
@@ -192,15 +197,17 @@ export default function PurchaseOrdersPage() {
   );
 
   const filteredOrders = useMemo(
-    () => filterPurchaseOrdersForTab(orders, statusFilter, search),
-    [orders, statusFilter, search]
+    () => filterPurchaseOrdersForTab(orders, statusFilter, search, billedSubFilter),
+    [orders, statusFilter, search, billedSubFilter]
   );
 
-  // Org-wide pipeline KPIs across originating RFQs & open stage heads (zero double counting)
+  const billedCounts = useMemo(() => countBilledSubStatuses(orders), [orders]);
+
+  // Org-wide pipeline KPIs across originating threads & open stage heads (zero double counting)
   const metrics = useMemo(() => {
     if (!orders) return { total: 0, rfq: 0, ordered: 0, received: 0, billed: 0, value: 0 };
     return {
-      total: orders.filter(isOriginatingRfq).length,
+      total: orders.filter(isOriginatingThread).length,
       rfq: orders.filter((o) => o.status === "RFQ" && !o.is_promoted).length,
       ordered: orders.filter((o) => o.status === "ORDERED" && !o.is_promoted).length,
       received: orders.filter((o) => o.status === "RECEIVED" && !o.is_promoted).length,
@@ -340,8 +347,9 @@ export default function PurchaseOrdersPage() {
   };
 
   const openBillingModal = async (order: PurchaseOrder) => {
+    const isSettlingExistingBill = order.record_type === "BILL";
     setBillingOrder(order);
-    setSettlementMode("");
+    setSettlementMode(isSettlingExistingBill ? "BANK_TRANSFER" : "");
     setPaymentDate(today());
     setPaymentRef("");
     setApplyWht(false);
@@ -358,6 +366,23 @@ export default function PurchaseOrdersPage() {
       setSelectedBankId("");
       setSelectedCashId("");
     }
+  };
+
+  const openBillSettlementFromThread = async (billId: string, billNumber: string, parentRow: PurchaseOrder) => {
+    const existingBillRow = (orders || []).find((o) => o.id === billId || o.po_number === billNumber);
+    if (existingBillRow) {
+      await openBillingModal(existingBillRow);
+      return;
+    }
+    await openBillingModal({
+      ...parentRow,
+      id: billId,
+      po_number: billNumber,
+      record_type: "BILL",
+      bill_id: billId,
+      bill_status: "OPEN",
+      status: "BILLED",
+    });
   };
 
   const handleConfirmBilling = async (e: React.FormEvent) => {
@@ -393,10 +418,13 @@ export default function PurchaseOrdersPage() {
       }) | undefined;
       const billNum = promoted?.created_bill?.bill_number || promoted?.po_number || billingOrder.accrual_bill_number;
       const payNum = promoted?.created_payment?.payment_number || promoted?.payment_number;
+      const isDirectBillPayment = billingOrder.record_type === "BILL";
       setBillingOrder(null);
       setTransitionBanner({
         message: payNum
-          ? `Converted ${billingOrder.po_number} -> Bill ${billNum || ""} and recorded Payment ${payNum}.`
+          ? isDirectBillPayment
+            ? `Recorded Payment ${payNum} against Bill ${billNum || billingOrder.po_number}.`
+            : `Converted ${billingOrder.po_number} -> Bill ${billNum || ""} and recorded Payment ${payNum}.`
           : `Converted ${billingOrder.po_number} -> Bill ${billNum || ""} (OPEN on Credit).`,
         targetTab: "BILLED",
         targetDoc: billNum || undefined,
@@ -466,7 +494,7 @@ export default function PurchaseOrdersPage() {
       {/* Metrics Banner */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="bg-bg-surface border border-border-default rounded-2xl p-4">
-          <p className="text-xs text-text-muted">Total RFQs</p>
+          <p className="text-xs text-text-muted">Total Orders &amp; RFQs</p>
           <p className="text-2xl font-bold text-text-primary mt-1">{metrics.total}</p>
         </div>
         <div className="bg-bg-surface border border-blue-200/50 bg-blue-50/20 rounded-2xl p-4">
@@ -488,58 +516,93 @@ export default function PurchaseOrdersPage() {
       </div>
 
       {/* Controls & Filter Tabs */}
-      <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
-        <div className="flex items-center gap-1.5 bg-bg-surface p-1 rounded-xl border border-border-default overflow-x-auto w-full sm:w-auto">
-          {STAGE_TABS.map((tab) => (
-            <button
-              key={tab.key}
-              onClick={() => setStatusFilter(tab.key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                statusFilter === tab.key
-                  ? "bg-ai-500 text-white"
-                  : "text-text-muted hover:text-text-primary hover:bg-bg-muted"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+      <div className="space-y-2.5">
+        <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
+          <div className="flex items-center gap-1.5 bg-bg-surface p-1 rounded-xl border border-border-default overflow-x-auto w-full sm:w-auto">
+            {STAGE_TABS.map((tab) => (
+              <button
+                key={tab.key}
+                onClick={() => setStatusFilter(tab.key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                  statusFilter === tab.key
+                    ? "bg-ai-500 text-white"
+                    : "text-text-muted hover:text-text-primary hover:bg-bg-muted"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-text-muted absolute left-3 top-2.5" />
+            <input
+              id="po-search"
+              name="po-search"
+              type="text"
+              aria-label="Search purchase orders"
+              placeholder="Search Order #, RFQ #, PO #, GRN #, Bill #, supplier or item..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-7 py-1.5 rounded-xl bg-bg-surface border border-border-default text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-ai-100"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="absolute right-2.5 top-2 text-text-muted hover:text-text-primary"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="w-4 h-4 text-text-muted absolute left-3 top-2.5" />
-          <input
-            id="po-search"
-            name="po-search"
-            type="text"
-            aria-label="Search purchase orders"
-            placeholder="Search RFQ #, PO #, GRN #, Bill # or supplier..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-7 py-1.5 rounded-xl bg-bg-surface border border-border-default text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-ai-100"
-          />
-          {search && (
-            <button
-              type="button"
-              onClick={() => setSearch("")}
-              className="absolute right-2.5 top-2 text-text-muted hover:text-text-primary"
-              aria-label="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
+        {statusFilter === "BILLED" && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { key: "ALL", label: "All Billed", count: billedCounts.all, activeCls: "bg-slate-800 text-white border-slate-800" },
+                { key: "OPEN", label: "Open / Unpaid", count: billedCounts.open, activeCls: "bg-amber-600 text-white border-amber-600" },
+                { key: "PAID", label: "Paid / Settled", count: billedCounts.paid, activeCls: "bg-emerald-600 text-white border-emerald-600" },
+                { key: "DRAFT", label: "Draft / Legacy", count: billedCounts.draft, activeCls: "bg-slate-600 text-white border-slate-600" },
+              ] as const
+            ).map((sub) => (
+              <button
+                key={sub.key}
+                type="button"
+                onClick={() => setBilledSubFilter(sub.key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                  billedSubFilter === sub.key
+                    ? sub.activeCls
+                    : "bg-bg-surface border-border-default text-text-secondary hover:bg-bg-muted"
+                }`}
+              >
+                <span>{sub.label}</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-semibold ${
+                  billedSubFilter === sub.key ? "bg-white/20 text-white" : "bg-bg-muted text-text-muted"
+                }`}>
+                  {sub.count}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Orders Table */}
       <div className="bg-bg-surface border border-border-default rounded-2xl overflow-hidden shadow-sm">
         {loading ? (
-          <TableSkeleton rows={5} cols={6} />
+          <TableSkeleton rows={5} cols={7} />
         ) : filteredOrders.length === 0 ? (
           <EmptyState
-            title={statusFilter === "ALL" ? "No RFQs found" : "No procurement documents found"}
+            title={statusFilter === "ALL" ? "No Orders or RFQs found" : "No procurement documents found"}
             hint={
               statusFilter === "ALL"
-                ? "Create an RFQ or switch to a stage tab above."
+                ? "Create a new RFQ / PO or switch to a stage tab above."
+                : statusFilter === "BILLED" && billedSubFilter !== "ALL"
+                ? "Switch Billed sub-filter above or clear search."
                 : "Create a document or switch stages above."
             }
           />
@@ -548,8 +611,9 @@ export default function PurchaseOrdersPage() {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="border-b border-border-subtle bg-bg-muted/50 text-xs font-medium text-text-muted uppercase tracking-wider">
-                  <th className="px-5 py-3.5">{statusFilter === "ALL" ? "RFQ #" : "Document #"}</th>
+                  <th className="px-5 py-3.5">{statusFilter === "ALL" ? "Order / RFQ #" : "Document #"}</th>
                   <th className="px-5 py-3.5">Supplier</th>
+                  <th className="px-5 py-3.5">Description</th>
                   <th className="px-5 py-3.5">Date</th>
                   <th className="px-5 py-3.5">{statusFilter === "ALL" ? "Current Stage" : "Stage"}</th>
                   <th className="px-5 py-3.5 text-right">Total</th>
@@ -559,13 +623,41 @@ export default function PurchaseOrdersPage() {
               <tbody className="divide-y divide-border-subtle">
                 {filteredOrders.map((order) => {
                   const isAllStages = statusFilter === "ALL";
-                  const currentStage = isAllStages ? resolveRfqCurrentStage(order) : null;
+                  const currentStage = isAllStages ? resolveThreadCurrentStage(order) : null;
+                  const rowBillSubStatus =
+                    order.status === "BILLED" ? resolveBilledSubStatus(order) : null;
                   const upstreamOrigin =
                     order.source_rfq_number && order.source_rfq_number !== order.po_number
                       ? { stage: "RFQ", doc: order.source_rfq_number, id: order.source_rfq_id || undefined }
                       : order.source_po_number && order.source_po_number !== order.po_number
                       ? { stage: "ORDERED", doc: order.source_po_number, id: order.source_po_id || undefined }
                       : null;
+                  const descriptionText = order.item_summary || order.description || order.notes || "—";
+
+                  const displayStage = isAllStages && currentStage ? currentStage.stage : order.status;
+                  const displayBillSub =
+                    isAllStages && currentStage
+                      ? currentStage.billSubStatus
+                      : rowBillSubStatus;
+
+                  const stagePill =
+                    displayStage === "BILLED" ? (
+                      displayBillSub === "PAID" ? (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                          Billed · Paid
+                        </span>
+                      ) : displayBillSub === "OPEN" ? (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200/70">
+                          Billed · Unpaid
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200/70">
+                          Billed · Draft
+                        </span>
+                      )
+                    ) : (
+                      <StatusBadge status={displayStage} />
+                    );
 
                   return (
                     <tr key={order.id} className="hover:bg-bg-muted/30 transition-colors">
@@ -577,14 +669,34 @@ export default function PurchaseOrdersPage() {
                         >
                           {order.po_number}
                         </button>
-                        {order.record_type === "BILL" && order.bill_status && (
+                        {!isAllStages && upstreamOrigin && (
                           <div className="text-[10.5px] text-text-muted mt-0.5">
-                            {order.bill_status}
+                            From{" "}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                jumpToStageDoc(upstreamOrigin.stage, upstreamOrigin.doc, upstreamOrigin.id, true)
+                              }
+                              className="font-mono text-ai-600 hover:underline"
+                            >
+                              {upstreamOrigin.doc}
+                            </button>
+                          </div>
+                        )}
+                        {isAllStages && currentStage?.hasPromotedChild && (
+                          <div className="text-[10.5px] text-text-muted mt-0.5 font-mono">
+                            At {currentStage.latestDocNumber}
                           </div>
                         )}
                       </td>
                       <td className="px-5 py-3.5 text-text-primary">
                         {order.supplier_name || "—"}
+                      </td>
+                      <td
+                        className="px-5 py-3.5 text-text-secondary text-xs max-w-[240px] truncate"
+                        title={descriptionText}
+                      >
+                        {descriptionText}
                       </td>
                       <td className="px-5 py-3.5 text-text-secondary text-xs tabular-nums">
                         <div>{order.order_date}</div>
@@ -594,125 +706,14 @@ export default function PurchaseOrdersPage() {
                           </div>
                         )}
                       </td>
-                      <td className="px-5 py-3.5">
-                        {isAllStages && currentStage ? (
-                          <div className="flex flex-wrap items-center gap-2">
-                            <StatusBadge status={currentStage.stage} />
-                            {currentStage.hasPromotedChild &&
-                              (currentStage.isBill ? (
-                                <>
-                                  <Link
-                                    href={`/purchases/bills/${currentStage.latestDocId}`}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
-                                    title={`Open Purchase Bill ${currentStage.latestDocNumber}`}
-                                  >
-                                    <ArrowRight className="w-3 h-3" />
-                                    {currentStage.latestDocNumber}
-                                  </Link>
-                                  {currentStage.paymentDocNumber && (
-                                    <Link
-                                      href="/payments"
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors"
-                                      title={`Settled via ${currentStage.paymentDocNumber}`}
-                                    >
-                                      {currentStage.paymentDocNumber}
-                                    </Link>
-                                  )}
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    jumpToStageDoc(
-                                      currentStage.stage,
-                                      currentStage.latestDocNumber,
-                                      currentStage.latestDocId
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono font-medium bg-ai-50 text-ai-700 border border-ai-200 hover:bg-ai-100 transition-colors"
-                                  title={`Open ${currentStage.latestDocNumber} in ${
-                                    STAGE_TABS.find((t) => t.key === currentStage.stage)?.label ||
-                                    currentStage.stage
-                                  }`}
-                                >
-                                  <ArrowRight className="w-3 h-3" />
-                                  {currentStage.latestDocNumber}
-                                </button>
-                              ))}
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <StatusBadge status={order.status} />
-                              {order.promoted_to_po_number && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    jumpToStageDoc(
-                                      order.promoted_to_status ||
-                                        (order.status === "RFQ" ? "ORDERED" : "RECEIVED"),
-                                      order.promoted_to_po_number!,
-                                      order.promoted_to_order_id || undefined
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-ai-50 text-ai-700 border border-ai-200 hover:bg-ai-100 transition-colors"
-                                  title={`Promoted to ${order.promoted_to_po_number}`}
-                                >
-                                  <ArrowRight className="w-2.5 h-2.5" />
-                                  {order.promoted_to_po_number}
-                                </button>
-                              )}
-                              {order.promoted_to_bill_number && (
-                                <Link
-                                  href={`/purchases/bills/${order.promoted_to_bill_id || ""}`}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
-                                  title={`Billed as ${order.promoted_to_bill_number}`}
-                                >
-                                  <ArrowRight className="w-2.5 h-2.5" />
-                                  {order.promoted_to_bill_number}
-                                </Link>
-                              )}
-                              {order.accrual_bill_number && !order.promoted_to_bill_number && order.status === "RECEIVED" && (
-                                <Link
-                                  href={`/purchases/bills/${order.accrual_bill_id || ""}`}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition-colors"
-                                  title={`Accrued Purchase Bill ${order.accrual_bill_number} (${order.accrual_bill_status || "OPEN"})`}
-                                >
-                                  Accrued {order.accrual_bill_number} ({order.accrual_bill_status || "OPEN"})
-                                </Link>
-                              )}
-                              {order.payment_number && (
-                                <Link
-                                  href="/payments"
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono font-medium bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition-colors"
-                                  title={`Settled via ${order.payment_number}`}
-                                >
-                                  {order.payment_number}
-                                </Link>
-                              )}
-                            </div>
-                            {upstreamOrigin && (
-                              <div className="mt-1 text-[10.5px] text-text-muted">
-                                From{" "}
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    jumpToStageDoc(upstreamOrigin.stage, upstreamOrigin.doc, upstreamOrigin.id, true)
-                                  }
-                                  className="font-mono text-ai-600 hover:underline"
-                                >
-                                  {upstreamOrigin.doc}
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        )}
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        {stagePill}
                       </td>
                       <td className="px-5 py-3.5 text-right font-medium text-text-primary tabular-nums">
                         {formatCurrency(order.total)}
                       </td>
                       <td className="px-5 py-3.5 text-center">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
                           {isAllStages && currentStage ? (
                             <>
                               {currentStage.stage === "RFQ" && !order.is_promoted ? (
@@ -724,13 +725,50 @@ export default function PurchaseOrdersPage() {
                                 >
                                   <Truck className="w-3 h-3" /> Issue PO
                                 </button>
-                              ) : currentStage.isBill ? (
-                                <Link
-                                  href={`/purchases/bills/${currentStage.latestDocId}`}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
+                              ) : currentStage.stage === "ORDERED" && !order.is_promoted ? (
+                                <button
+                                  disabled={rowBusy === order.id}
+                                  onClick={() => handleStatusTransition(order, "RECEIVED")}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs font-medium transition-colors"
+                                  title="Receive stock & issue GRN-#"
                                 >
-                                  <ExternalLink className="w-3 h-3" /> {currentStage.ctaLabel}
-                                </Link>
+                                  <CheckCircle2 className="w-3 h-3" /> Receive (GRN)
+                                </button>
+                              ) : currentStage.isBill ? (
+                                <>
+                                  {currentStage.billSubStatus === "OPEN" && (
+                                    <button
+                                      type="button"
+                                      disabled={rowBusy === currentStage.latestDocId}
+                                      onClick={() =>
+                                        openBillSettlementFromThread(
+                                          currentStage.latestDocId,
+                                          currentStage.latestDocNumber,
+                                          order
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-medium transition-colors"
+                                      title={`Record bank or cash payment for ${currentStage.latestDocNumber}`}
+                                    >
+                                      <CreditCard className="w-3 h-3" /> Record Payment
+                                    </button>
+                                  )}
+                                  <Link
+                                    href={`/purchases/bills/${currentStage.latestDocId}`}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
+                                  >
+                                    <ExternalLink className="w-3 h-3" /> {currentStage.ctaLabel}
+                                  </Link>
+                                  {currentStage.paymentDocNumber && (
+                                    <Link
+                                      href="/payments"
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-mono font-medium transition-colors"
+                                      title={`Settled via ${currentStage.paymentDocNumber}`}
+                                    >
+                                      {currentStage.paymentDocNumber}
+                                    </Link>
+                                  )}
+                                </>
                               ) : currentStage.hasPromotedChild ? (
                                 <button
                                   type="button"
@@ -761,7 +799,7 @@ export default function PurchaseOrdersPage() {
                                     disabled={rowBusy === order.id}
                                     onClick={() => handleStatusTransition(order, "CANCELLED")}
                                     className="p-1 rounded-lg text-text-muted hover:text-error-600 hover:bg-error-50 text-xs transition-colors"
-                                    title="Cancel RFQ"
+                                    title="Cancel stage document"
                                   >
                                     <X className="w-3.5 h-3.5" />
                                   </button>
@@ -799,6 +837,17 @@ export default function PurchaseOrdersPage() {
                                   <FileText className="w-3 h-3" /> Convert to Bill
                                 </button>
                               )}
+                              {order.record_type === "BILL" && rowBillSubStatus === "OPEN" && (
+                                <button
+                                  type="button"
+                                  disabled={rowBusy === order.id}
+                                  onClick={() => openBillingModal(order)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-medium transition-colors"
+                                  title={`Record bank or cash payment against ${order.po_number}`}
+                                >
+                                  <CreditCard className="w-3 h-3" /> Record Payment
+                                </button>
+                              )}
                               {order.is_promoted && order.promoted_to_bill_number && (
                                 <Link
                                   href={`/purchases/bills/${order.promoted_to_bill_id || ""}`}
@@ -829,6 +878,15 @@ export default function PurchaseOrdersPage() {
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-medium transition-colors"
                                 >
                                   <ExternalLink className="w-3 h-3" /> View Bill
+                                </Link>
+                              )}
+                              {order.payment_number && (
+                                <Link
+                                  href="/payments"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-mono font-medium transition-colors"
+                                  title={`Settled via ${order.payment_number}`}
+                                >
+                                  {order.payment_number}
                                 </Link>
                               )}
                               {!order.is_promoted &&
@@ -1291,7 +1349,11 @@ export default function PurchaseOrdersPage() {
         <Modal
           open={!!billingOrder}
           onClose={() => !billingSubmitting && setBillingOrder(null)}
-          title={`Convert ${billingOrder.po_number} to Purchase Bill & Settlement`}
+          title={
+            billingOrder.record_type === "BILL"
+              ? `Record Payment for ${billingOrder.po_number}`
+              : `Convert ${billingOrder.po_number} to Purchase Bill & Settlement`
+          }
         >
           <form onSubmit={handleConfirmBilling} className="space-y-4">
             {billingError && (
@@ -1312,7 +1374,7 @@ export default function PurchaseOrdersPage() {
                   {formatCurrency(billingOrder.total, billingOrder.currency_code)}
                 </span>
               </div>
-              {billingOrder.accrual_bill_number && (
+              {billingOrder.accrual_bill_number && billingOrder.record_type !== "BILL" && (
                 <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 mt-1">
                   Reuses accrued bill <strong className="font-mono">{billingOrder.accrual_bill_number}</strong> ({billingOrder.accrual_bill_status || "OPEN"}) posted at GRN — zero double-posting of Inventory or AP.
                 </p>
@@ -1321,14 +1383,20 @@ export default function PurchaseOrdersPage() {
 
             <div>
               <p className="block text-xs font-medium text-text-secondary mb-2">
-                How is this bill being settled? *
+                {billingOrder.record_type === "BILL" ? "Select payment channel *" : "How is this bill being settled? *"}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {[
-                  { id: "BANK_TRANSFER" as const, title: "Paid via Bank", hint: "Bank / Transfer" },
-                  { id: "CASH" as const, title: "Paid via Cash", hint: "Cash Drawer" },
-                  { id: "CREDIT" as const, title: "On Credit", hint: "Keep Bill OPEN" },
-                ].map((opt) => (
+              <div className={`grid grid-cols-1 ${billingOrder.record_type === "BILL" ? "sm:grid-cols-2" : "sm:grid-cols-3"} gap-2`}>
+                {(billingOrder.record_type === "BILL"
+                  ? [
+                      { id: "BANK_TRANSFER" as const, title: "Pay via Bank", hint: "Bank / Transfer" },
+                      { id: "CASH" as const, title: "Pay via Cash", hint: "Cash Drawer" },
+                    ]
+                  : [
+                      { id: "BANK_TRANSFER" as const, title: "Paid via Bank", hint: "Bank / Transfer" },
+                      { id: "CASH" as const, title: "Paid via Cash", hint: "Cash Drawer" },
+                      { id: "CREDIT" as const, title: "On Credit", hint: "Keep Bill OPEN" },
+                    ]
+                ).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
@@ -1517,7 +1585,9 @@ export default function PurchaseOrdersPage() {
                   : settlementMode === "CREDIT"
                   ? "Confirm Open Bill"
                   : settlementMode
-                  ? "Confirm Bill & Pay"
+                  ? billingOrder.record_type === "BILL"
+                    ? "Confirm & Record Payment"
+                    : "Confirm Bill & Pay"
                   : "Select Payment Method"}
               </button>
             </div>

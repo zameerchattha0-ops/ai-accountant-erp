@@ -974,6 +974,8 @@ export interface PurchaseOrder {
   total: number;
   notes?: string | null;
   terms?: string | null;
+  item_summary?: string | null;
+  description?: string | null;
   parent_order_id?: string | null;
   source_rfq_id?: string | null;
   source_po_id?: string | null;

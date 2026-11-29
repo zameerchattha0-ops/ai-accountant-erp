@@ -283,18 +283,23 @@ class MultiItemDisaggregationResult(BaseModel):
                 line_payload["account_id"] = item.account_id
             journal_lines.append(line_payload)
 
-        # Balancing credit leg
+        # Balancing credit leg (settlement line description stays strictly settlement-focused)
         journal_lines.append({
             "account_code": credit_account_code,
             "account_name": credit_account_name,
             "debit": 0.0,
             "credit": self.total_amount,
-            "description": narration or f"Settlement via {self.bank_name or self.payment_method or 'Cash'}",
+            "description": f"Paid via {self.bank_name or self.payment_method or 'Cash'}",
         })
 
+        item_preview = ", ".join(
+            format_item_with_quantity(i.description, i.quantity) for i in self.line_items[:3]
+        )
+        if len(self.line_items) > 3:
+            item_preview += f" (+{len(self.line_items) - 3} more)"
         return {
             "transaction_date": transaction_date,
-            "description": narration or f"Disaggregated payment: {len(self.line_items)} items",
+            "description": narration or f"Compound entry: {item_preview}",
             "lines": journal_lines,
             "total_debit": self.sum_line_amounts,
             "total_credit": self.total_amount,
@@ -585,9 +590,18 @@ def build_compound_journal_from_entities(entities: Dict[str, Any]) -> Dict[str, 
         is_balanced=abs(total_amt - sum_lines) < 0.01,
     )
     iso_dt = coerce_iso_date(entities.get("transaction_date") or entities.get("date"))
+    item_labels = ", ".join(
+        format_item_with_quantity(it.description, it.quantity) for it in d_items[:3]
+    )
+    if len(d_items) > 3:
+        item_labels += f" (+{len(d_items) - 3} more)"
+    party_hint = str(
+        entities.get("party_name") or entities.get("supplier_name") or entities.get("vendor_name") or ""
+    ).strip()
+    narration_text = f"Compound entry: {item_labels}" + (f" — {party_hint}" if party_hint else "")
     return comp_res.to_compound_journal(
         transaction_date=iso_dt,
-        narration=f"Disaggregated compound transaction: {len(d_items)} line items",
+        narration=narration_text,
     )
 
 
@@ -623,12 +637,13 @@ async def resolve_compound_lines_to_org_coa(
             elif row_code.startswith("4"):
                 exp_type = "REVENUE"
 
+            is_settlement_leg = row_code in ("1010", "1020") and float(copy_row.get("credit") or 0) > 0
             acc = await _resolve_compound_line_account(
                 org_uuid,
                 raw_acc_id=copy_row.get("account_id"),
                 code=row_code,
                 name=str(copy_row.get("account_name") or copy_row.get("category") or "").strip(),
-                line_desc=str(copy_row.get("description") or "").strip(),
+                line_desc="" if is_settlement_leg else str(copy_row.get("description") or "").strip(),
                 group_ids=group_ids,
                 expected_type=exp_type,
             )

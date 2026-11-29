@@ -992,6 +992,170 @@ async def test_tax_and_wht_account_resolvers_use_valid_repo_methods():
     assert res_wht["code"] == "2120"
 
 
+@pytest.mark.asyncio
+async def test_create_purchase_order_tool_resolves_party_catalogue_and_tax():
+    """_create_purchase_order creates missing supplier + stock-tracked PRD-# and calculates tax without nonexistent service calls."""
+    from app.tools import _create_purchase_order
+
+    org_id = uuid.uuid4()
+    sup_id = str(uuid.uuid4())
+    prod_id = str(uuid.uuid4())
+    created_orders: list = []
+
+    async def fake_create_order(organization_id, **kwargs):
+        created_orders.append(kwargs)
+        return {
+            "id": str(uuid.uuid4()),
+            "po_number": "RFQ-000010",
+            "status": kwargs["status"],
+            "items": kwargs["items"],
+        }
+
+    with patch("app.services.supplier_service.search", new=AsyncMock(return_value=[])), \
+         patch("app.services.supplier_service.create", new=AsyncMock(return_value={"id": sup_id, "name": "Alpha Tech"})), \
+         patch("app.services.purchase_order_service._load_org_products_safe", new=AsyncMock(return_value=[])), \
+         patch("app.services.product_service.search", new=AsyncMock(return_value=[])), \
+         patch("app.services.product_service.create", new=AsyncMock(return_value={"id": prod_id, "name": "SSD Drive", "is_stock_tracked": True})) as mock_prod_create, \
+         patch("app.services.purchase_order_service.create_order", side_effect=fake_create_order):
+        res = await _create_purchase_order(
+            org_id,
+            supplier_name="Alpha Tech",
+            product_name="SSD Drive",
+            quantity=4,
+            unit_price=12000,
+            tax_rate_percent=18,
+            status="RFQ",
+        )
+
+    assert res.success is True
+    mock_prod_create.assert_awaited_once()
+    assert mock_prod_create.call_args.kwargs["is_stock_tracked"] is True
+    assert created_orders[0]["items"][0]["product_id"] == prod_id
+    assert created_orders[0]["items"][0]["tax_amount"] == 8640.0
+
+
+@pytest.mark.asyncio
+async def test_item_summaries_and_open_bill_direct_settlement():
+    """list_orders attaches item_summary/description, accrual JE uses rich narration, and OPEN bill settles cleanly."""
+    from app.services import purchase_order_service
+
+    org_id = uuid.uuid4()
+    sup_id = uuid.uuid4()
+    po_id = uuid.uuid4()
+    bill_id = uuid.uuid4()
+    pay_id = uuid.uuid4()
+
+    orders = [{
+        "id": str(po_id),
+        "organization_id": str(org_id),
+        "po_number": "PO-000008",
+        "supplier_id": str(sup_id),
+        "status": "ORDERED",
+        "order_date": "2026-11-29",
+        "currency_code": "PKR",
+        "subtotal": 48000,
+        "tax_total": 8640,
+        "total": 56640,
+        "created_at": "2026-11-29T10:00:00Z",
+    }]
+    bills = [{
+        "id": str(bill_id),
+        "bill_number": "PUR-000025",
+        "supplier_id": str(sup_id),
+        "status": "OPEN",
+        "bill_date": "2026-11-29",
+        "total": 56640,
+        "subtotal": 48000,
+        "tax_total": 8640,
+        "amount_paid": 0,
+        "source_order_id": str(po_id),
+        "source_po_id": str(po_id),
+        "created_at": "2026-11-29T11:00:00Z",
+    }]
+    order_items = [{
+        "purchase_order_id": str(po_id),
+        "description": "SSD Drive",
+        "quantity": 4,
+        "unit_price": 12000,
+    }]
+    bill_items = [{
+        "bill_id": str(bill_id),
+        "description": "SSD Drive",
+        "quantity": 4,
+        "unit_price": 12000,
+    }]
+
+    async def fake_fetch_many(table, **kwargs):
+        if table == "purchase_orders":
+            return orders
+        if table == "purchase_bills":
+            return bills
+        if table == "suppliers":
+            return [{"id": str(sup_id), "name": "Alpha Tech", "email": "", "phone": ""}]
+        if table == "purchase_order_items":
+            return order_items
+        if table == "purchase_bill_items":
+            return bill_items
+        return []
+
+    with patch("app.services.purchase_order_service.fetch_many", side_effect=fake_fetch_many), \
+         patch("app.repositories.purchase_order_repository.search_purchase_orders", new=AsyncMock(return_value=orders)):
+        listed = await purchase_order_service.list_orders(org_id)
+
+    bill_row = next(r for r in listed if r["record_type"] == "BILL")
+    po_row = next(r for r in listed if r["record_type"] == "ORDER")
+    assert po_row["item_summary"] == "4 × SSD Drive"
+    assert bill_row["item_summary"] == "4 × SSD Drive"
+
+    # Direct settlement of OPEN credit bill
+    open_bill_detail = {
+        **bill_row,
+        "items": bill_items,
+    }
+    settled_bill_detail = {
+        **open_bill_detail,
+        "bill_status": "PAID",
+        "payment_id": str(pay_id),
+        "payment_number": "PAY-000012",
+    }
+    with patch("app.services.purchase_order_service.get_order_with_items", new=AsyncMock(side_effect=[open_bill_detail, settled_bill_detail])), \
+         patch("app.services.payment_service.record_supplier_payment", new=AsyncMock(return_value={"id": str(pay_id), "payment_number": "PAY-000012", "bank_account_id": str(uuid.uuid4())})) as mock_pay, \
+         patch("app.repositories.purchase_order_repository.mark_purchase_order_promoted", new=AsyncMock()):
+        res = await purchase_order_service.transition_order_status(
+            org_id,
+            order_id=bill_id,
+            new_status="BILLED",
+            payment_method="BANK_TRANSFER",
+        )
+    mock_pay.assert_awaited_once()
+    assert res["created_payment"]["payment_number"] == "PAY-000012"
+
+
+@pytest.mark.asyncio
+async def test_plural_sale_item_links_catalogue_and_skips_false_catalog_prompt():
+    """Selling '4 SSD Drives' matches existing stock-tracked 'SSD Drive' without prompting or missing COGS."""
+    from app.tools import _link_products_to_items
+    from app.agent import _catalog_unmatched_names
+    from app.planner import plan
+
+    org_id = uuid.uuid4()
+    ssd_prod = {"id": str(uuid.uuid4()), "name": "SSD Drive", "is_stock_tracked": True, "is_active": True}
+
+    plan_res = plan("Create an RFQ to Alpha Tech for 4 SSD Drives at 12000 each with 18% GST")
+    assert plan_res.extracted_entities.get("tax_rate_percent") == 18.0
+
+    sale_items = [{"description": "SSD Drives", "quantity": 2, "unit_price": 15000}]
+    with patch("app.tools.product_service.search", new=AsyncMock(side_effect=[[], [ssd_prod]])):
+        await _link_products_to_items(org_id, sale_items)
+    assert sale_items[0].get("product_id") == ssd_prod["id"]
+
+    with patch("app.services.product_service.search", new=AsyncMock(return_value=[])), \
+         patch("app.services.purchase_order_service._load_org_products_safe", new=AsyncMock(return_value=[ssd_prod])):
+        unmatched = await _catalog_unmatched_names(org_id, "GOODS", [{"description": "SSD Drives", "unit_price": 15000}])
+    assert unmatched == []
+
+
+
 
 
 

@@ -1950,6 +1950,25 @@ def plan(
             entities.setdefault("item_quantity", stated_qty)
             entities.setdefault("quantity", stated_qty)
 
+    # Extract explicit GST / Sales Tax rate (excluding WHT) when specified in user text
+    if not entities.get("tax_rate_percent") and not entities.get("tax_amount"):
+        m_gst_rate = re.search(
+            r"\b(\d+(?:\.\d+)?)\s*%\s*(?:gst|sales\s+tax|vat)\b",
+            msg,
+            re.IGNORECASE,
+        )
+        if not m_gst_rate:
+            m_gst_rate = re.search(
+                r"\b(?:with|plus)\s+(\d+(?:\.\d+)?)\s*%\s*(?:gst|sales\s+tax|tax)\b(?![^\w]*(?:wht|withholding))",
+                msg,
+                re.IGNORECASE,
+            )
+        if m_gst_rate:
+            try:
+                entities["tax_rate_percent"] = float(m_gst_rate.group(1))
+            except ValueError:
+                pass
+
     # several items stated in ONE
 
     # request ("2 laptops at 5000 each and 3 mice at 500") are parsed into

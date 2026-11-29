@@ -1,9 +1,13 @@
 import { describe, it, expect } from "vitest";
 import type { PurchaseOrder } from "@/lib/api/client";
 import {
+  countBilledSubStatuses,
   filterPurchaseOrdersForTab,
   isOriginatingRfq,
+  isOriginatingThread,
+  resolveBilledSubStatus,
   resolveRfqCurrentStage,
+  resolveThreadCurrentStage,
 } from "../procurementStages";
 
 function makeOrder(overrides: Partial<PurchaseOrder>): PurchaseOrder {
@@ -96,38 +100,103 @@ describe("procurementStages", () => {
     ],
   });
 
-  const allRows = [rfqPromotedToGrn, po2, grn2, rfqBilled, billProj, legacyBilledRfq];
+  const standalonePo = makeOrder({
+    id: "po-8",
+    po_number: "PO-000008",
+    status: "ORDERED",
+    supplier_name: "Direct Vendor",
+    item_summary: "2 x Network Switch",
+    chain: [
+      { id: "po-8", doc_number: "PO-000008", stage: "ORDERED", status: "ORDERED", record_type: "ORDER", total: 40000, is_current: true },
+    ],
+  });
 
-  it("shows ONLY originating RFQs on the ALL tab without flattened PO/GRN/PUR rows", () => {
-    expect(isOriginatingRfq(rfqPromotedToGrn)).toBe(true);
-    expect(isOriginatingRfq(po2)).toBe(false);
-    expect(isOriginatingRfq(grn2)).toBe(false);
-    expect(isOriginatingRfq(billProj)).toBe(false);
-    expect(isOriginatingRfq(legacyBilledRfq)).toBe(true);
+  const openBillProj = makeOrder({
+    id: "bill-22",
+    po_number: "PUR-000022",
+    record_type: "BILL",
+    status: "BILLED",
+    bill_status: "OPEN",
+    source_po_id: "po-8",
+    supplier_name: "Direct Vendor",
+  });
+
+  const paidBillProj = makeOrder({
+    id: "bill-23",
+    po_number: "PUR-000023",
+    record_type: "BILL",
+    status: "BILLED",
+    bill_status: "PAID",
+    payment_id: "pay-23",
+    payment_number: "PAY-000023",
+    source_rfq_id: "rfq-8",
+    supplier_name: "ElectroMart",
+  });
+
+  const allRows = [rfqPromotedToGrn, po2, grn2, rfqBilled, billProj, legacyBilledRfq, standalonePo, openBillProj, paidBillProj];
+
+  it("shows originating RFQs AND standalone POs on ALL without flattening child PO/GRN/PUR rows", () => {
+    expect(isOriginatingThread(rfqPromotedToGrn)).toBe(true);
+    expect(isOriginatingThread(standalonePo)).toBe(true);
+    expect(isOriginatingRfq(standalonePo)).toBe(true);
+    expect(isOriginatingThread(po2)).toBe(false);
+    expect(isOriginatingThread(grn2)).toBe(false);
+    expect(isOriginatingThread(billProj)).toBe(false);
+    expect(isOriginatingThread(legacyBilledRfq)).toBe(true);
 
     const allTab = filterPurchaseOrdersForTab(allRows, "ALL", "");
     expect(allTab.map((r) => r.po_number)).toEqual([
       "RFQ-000005",
       "RFQ-000004",
       "RFQ-000003",
+      "PO-000008",
+    ]);
+    expect(filterPurchaseOrdersForTab(allRows, "ALL", "Network Switch").map((r) => r.po_number)).toEqual([
+      "PO-000008",
     ]);
   });
 
-  it("keeps stage-specific tabs showing their stage documents", () => {
-    expect(filterPurchaseOrdersForTab(allRows, "ORDERED", "").map((r) => r.po_number)).toEqual(["PO-000002"]);
+  it("keeps stage-specific tabs showing their stage documents and segregates Billed Open/Paid/Draft", () => {
+    expect(filterPurchaseOrdersForTab(allRows, "ORDERED", "").map((r) => r.po_number)).toEqual(["PO-000002", "PO-000008"]);
     expect(filterPurchaseOrdersForTab(allRows, "RECEIVED", "").map((r) => r.po_number)).toEqual(["GRN-000002"]);
-    expect(filterPurchaseOrdersForTab(allRows, "BILLED", "").map((r) => r.po_number)).toEqual(["PUR-000019", "RFQ-000003"]);
+    expect(filterPurchaseOrdersForTab(allRows, "BILLED", "").map((r) => r.po_number)).toEqual([
+      "PUR-000019",
+      "RFQ-000003",
+      "PUR-000022",
+      "PUR-000023",
+    ]);
+    expect(filterPurchaseOrdersForTab(allRows, "BILLED", "", "OPEN").map((r) => r.po_number)).toEqual([
+      "PUR-000022",
+    ]);
+    expect(filterPurchaseOrdersForTab(allRows, "BILLED", "", "PAID").map((r) => r.po_number)).toEqual([
+      "PUR-000023",
+    ]);
+    expect(filterPurchaseOrdersForTab(allRows, "BILLED", "", "DRAFT").map((r) => r.po_number)).toEqual([
+      "PUR-000019",
+      "RFQ-000003",
+    ]);
+    expect(countBilledSubStatuses(allRows)).toEqual({ all: 4, open: 1, paid: 1, draft: 2 });
+    expect(resolveBilledSubStatus(openBillProj)).toBe("OPEN");
+    expect(resolveBilledSubStatus(paidBillProj)).toBe("PAID");
+    expect(resolveBilledSubStatus(legacyBilledRfq)).toBe("DRAFT");
   });
 
-  it("resolves current lifecycle stage and direct link along RFQ chain", () => {
+  it("resolves current lifecycle stage, billSubStatus, and direct link along thread chain", () => {
     const grnStage = resolveRfqCurrentStage(rfqPromotedToGrn);
     expect(grnStage.stage).toBe("RECEIVED");
     expect(grnStage.latestDocNumber).toBe("GRN-000002");
     expect(grnStage.hasPromotedChild).toBe(true);
     expect(grnStage.isBill).toBe(false);
 
-    const billedStage = resolveRfqCurrentStage(rfqBilled);
+    const standaloneStage = resolveThreadCurrentStage(standalonePo);
+    expect(standaloneStage.stage).toBe("ORDERED");
+    expect(standaloneStage.latestDocNumber).toBe("PO-000008");
+    expect(standaloneStage.hasPromotedChild).toBe(false);
+
+    const billedStage = resolveThreadCurrentStage(rfqBilled);
     expect(billedStage.stage).toBe("BILLED");
+    expect(billedStage.billSubStatus).toBe("DRAFT");
+    expect(billedStage.isPaid).toBe(false);
     expect(billedStage.latestDocNumber).toBe("PUR-000019");
     expect(billedStage.hasPromotedChild).toBe(true);
     expect(billedStage.isBill).toBe(true);
@@ -161,8 +230,10 @@ describe("procurementStages", () => {
         { id: "pay-88", doc_number: "PAY-000088", stage: "PAID", status: "COMPLETED", record_type: "PAYMENT", total: 59000 },
       ],
     });
-    const settledStage = resolveRfqCurrentStage(settledRfq);
+    const settledStage = resolveThreadCurrentStage(settledRfq);
     expect(settledStage.stage).toBe("BILLED");
+    expect(settledStage.billSubStatus).toBe("PAID");
+    expect(settledStage.isPaid).toBe(true);
     expect(settledStage.latestDocNumber).toBe("PUR-000088");
     expect(settledStage.paymentDocNumber).toBe("PAY-000088");
     expect(settledStage.paymentDocId).toBe("pay-88");

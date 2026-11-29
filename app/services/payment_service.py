@@ -21,7 +21,7 @@ from app.repositories import payment_repository as repo
 from app.repositories import bank_repository as bank_repo
 from app.repositories import invoice_repository as inv_repo
 from app.repositories import purchase_repository as pur_repo
-from app.database import fetch_many, update_one, call_rpc
+from app.database import fetch_many, fetch_one, update_one, call_rpc
 from app.services import accounting_service
 from app import accounting_engine as engine
 
@@ -414,6 +414,36 @@ async def record_customer_receipt(
     )
 
     entry_desc = f"Receipt from customer — {reference or 'customer receipt'}"
+    try:
+        from app.services.purchase_order_service import format_items_summary
+
+        cust_row = await fetch_one(
+            "customers",
+            filters={"id": str(customer_id)},
+            select="name",
+        ) or {}
+        cust_name = str(cust_row.get("name") or "").strip()
+        inv_num = ""
+        items_summary = None
+        if invoice_id:
+            inv_row = await inv_repo.get_invoice(organization_id, invoice_id=invoice_id)
+            inv_num = str((inv_row or {}).get("invoice_number") or "").strip()
+            inv_items = await fetch_many(
+                "invoice_items",
+                filters={"invoice_id": str(invoice_id)},
+                select="description,quantity",
+                order="line_number.asc",
+                limit=10,
+            )
+            items_summary = format_items_summary(inv_items)
+        parts = [p for p in (inv_num or reference, f"({items_summary})" if items_summary else None) if p]
+        subject = f"customer {cust_name}" if cust_name else "customer"
+        if cust_name:
+            entry_desc = f"Receipt from {cust_name} — {' '.join(parts) if parts else 'customer receipt'}"
+        elif parts:
+            entry_desc = f"Receipt from customer — {' '.join(parts)}"
+    except Exception:
+        pass
     outcome = await call_rpc(
         "create_receipt_atomic",
         params={
@@ -564,19 +594,49 @@ async def record_supplier_payment(
 
     net_paid = round(gross_settled - calculated_wht, 2)
     entry_desc = f"Payment to supplier — {reference or 'supplier payment'}"
+    channel_label = bank_name or payment_method.replace("_", " ").title()
+    try:
+        from app.services.purchase_order_service import format_items_summary
+
+        sup_row = await fetch_one(
+            "suppliers",
+            filters={"id": str(supplier_id)},
+            select="name",
+        ) or {}
+        sup_name = str(sup_row.get("name") or "").strip()
+        bill_num = ""
+        items_summary = None
+        if bill_id:
+            b_row = await pur_repo.get_purchase_bill(organization_id, bill_id=bill_id)
+            bill_num = str((b_row or {}).get("bill_number") or "").strip()
+            b_items = await fetch_many(
+                "purchase_bill_items",
+                filters={"bill_id": str(bill_id)},
+                select="description,quantity",
+                order="line_number.asc",
+                limit=10,
+            )
+            items_summary = format_items_summary(b_items)
+        parts = [p for p in (bill_num or reference, f"({items_summary})" if items_summary else None) if p]
+        if sup_name:
+            entry_desc = f"Payment to {sup_name} — {' '.join(parts) if parts else 'supplier payment'}"
+        elif parts:
+            entry_desc = f"Payment to supplier — {' '.join(parts)}"
+    except Exception:
+        pass
 
     # Build balanced journal lines (Gross AP debit = Net cash credit + WHT credit)
     journal_lines = [
         {
             "account_id": str(debit_gl),
-            "description": f"Payable settled — {entry_desc}",
+            "description": f"AP settled — {entry_desc}",
             "debit": gross_settled,
             "credit": 0,
             "supplier_id": str(supplier_id),
         },
         {
             "account_id": str(money_gl),
-            "description": f"Payment — {entry_desc}",
+            "description": f"Paid via {channel_label} — {entry_desc}",
             "debit": 0,
             "credit": net_paid,
         },
