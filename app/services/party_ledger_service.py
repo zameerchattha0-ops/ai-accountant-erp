@@ -126,12 +126,16 @@ async def control_account(
         rows,
         key=lambda r: (
             0 if str(r.get("code") or "").strip() == explicit_code else 1,
+            0 if not r.get("parent_account_id") else 1,
             str(r.get("code") or ""),
         ),
     )
     for wanted in rules["control_names"]:
         for row in sorted_rows:
-            if _norm(row.get("name")) == wanted and not row.get("parent_account_id"):
+            if _norm(row.get("name")) == wanted and (
+                str(row.get("code") or "").strip() == explicit_code
+                or not row.get("parent_account_id")
+            ):
                 return row
     for wanted in rules["control_names"]:
         for row in sorted_rows:

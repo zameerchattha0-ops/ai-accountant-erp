@@ -31,7 +31,10 @@ export default function QuotationPrintPage() {
         .order("line_number");
       return buildQuotationDoc(q, items ?? [], {
         orgName: org?.legal_name ?? org?.name ?? "Your Company",
+        orgLogoUrl: org?.logo_url ?? null,
         orgTaxNumber: org?.tax_number ?? null,
+        orgStrn: org?.strn ?? null,
+        currencyCode: org?.base_currency_code ?? "PKR",
         partyLabel: "Prepared for",
         party: q.customer,
       });

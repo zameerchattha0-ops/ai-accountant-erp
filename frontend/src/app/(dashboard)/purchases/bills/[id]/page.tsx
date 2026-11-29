@@ -53,7 +53,10 @@ export default function PurchaseBillPrintPage() {
       };
       return buildBillDoc(enrichedBill, items ?? [], {
         orgName: org?.legal_name ?? org?.name ?? "Your Company",
+        orgLogoUrl: org?.logo_url ?? null,
         orgTaxNumber: org?.tax_number ?? null,
+        orgStrn: org?.strn ?? null,
+        currencyCode: org?.base_currency_code ?? "PKR",
         partyLabel: "Supplier",
         party: b.supplier,
       });

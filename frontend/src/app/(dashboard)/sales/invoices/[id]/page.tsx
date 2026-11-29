@@ -3,13 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Printer, Check } from "lucide-react";
+import { ArrowLeft, Printer, Check, Download, FileCode2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { formatCurrency } from "@/lib/utils/currency";
 import { cn } from "@/lib/utils/cn";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { ErrorState, TableSkeleton } from "@/components/shared/States";
+import { buildInvoicePrintDoc } from "@/components/print/build";
+import { downloadDocLatex, downloadDocPdf } from "@/components/print/pdf-export";
 import InvoiceTemplateModern from "@/components/invoices/InvoiceTemplateModern";
 import InvoiceTemplateProfessional from "@/components/invoices/InvoiceTemplateProfessional";
 import InvoiceTemplateMinimal from "@/components/invoices/InvoiceTemplateMinimal";
@@ -151,10 +153,62 @@ export default function InvoiceDetailPage() {
             ))}
           </div>
           <button
+            type="button"
+            onClick={() =>
+              downloadDocPdf(
+                buildInvoicePrintDoc(
+                  invoice as unknown as Record<string, unknown>,
+                  items as unknown as Record<string, unknown>[],
+                  {
+                    orgName: org?.legal_name ?? org?.name ?? "Your Company",
+                    orgLogoUrl: org?.logo_url ?? null,
+                    orgTaxNumber: org?.tax_number ?? null,
+                    orgStrn: org?.strn ?? null,
+                    currencyCode: invoice.currency_code || org?.base_currency_code || "PKR",
+                    partyLabel: "Billed To",
+                    party: customer,
+                    partyEmail: customer?.email ?? null,
+                    partyTaxNumber: customer?.tax_number ?? null,
+                  }
+                )
+              )
+            }
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-ai-500 hover:bg-ai-600 text-white text-sm font-medium transition-colors"
+            title="Download A4 Vector PDF"
+          >
+            <Download className="w-4 h-4" /> Download PDF
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              downloadDocLatex(
+                buildInvoicePrintDoc(
+                  invoice as unknown as Record<string, unknown>,
+                  items as unknown as Record<string, unknown>[],
+                  {
+                    orgName: org?.legal_name ?? org?.name ?? "Your Company",
+                    orgLogoUrl: org?.logo_url ?? null,
+                    orgTaxNumber: org?.tax_number ?? null,
+                    orgStrn: org?.strn ?? null,
+                    currencyCode: invoice.currency_code || org?.base_currency_code || "PKR",
+                    partyLabel: "Billed To",
+                    party: customer,
+                    partyEmail: customer?.email ?? null,
+                    partyTaxNumber: customer?.tax_number ?? null,
+                  }
+                )
+              )
+            }
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-bg-surface border border-border-subtle text-sm font-medium text-text-secondary hover:text-text-primary hover:border-ai-200 transition-colors"
+            title="Download LaTeX (.tex) source"
+          >
+            <FileCode2 className="w-4 h-4" /> .tex
+          </button>
+          <button
             onClick={() => window.print()}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-bg-surface border border-border-subtle text-sm font-medium text-text-secondary hover:text-text-primary hover:border-ai-200 transition-colors"
           >
-            <Printer className="w-4 h-4" /> Print / PDF
+            <Printer className="w-4 h-4" /> Print
           </button>
           {invoice.status === "DRAFT" && (
             <>

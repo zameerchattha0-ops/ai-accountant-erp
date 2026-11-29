@@ -1,7 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Plus, Search, ShieldCheck, Lock } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  FolderTree,
+  Lock,
+  Plus,
+  Search,
+  ShieldCheck,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useOrg } from "@/lib/hooks/useOrg";
 import Modal from "@/components/shared/Modal";
@@ -10,6 +20,11 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import { ErrorState, TableSkeleton } from "@/components/shared/States";
 import { cn } from "@/lib/utils/cn";
 import { allowedParentHeads } from "@/lib/accounting/parent-heads";
+import {
+  buildCoaTree,
+  defaultExpandedIds,
+  visibleCoaNodes,
+} from "@/lib/accounting/coa-tree";
 import type { Account, AccountType } from "@/lib/types/entities";
 
 const inputCls =
@@ -35,6 +50,8 @@ export default function ChartOfAccountsPage() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [hasInitExpand, setHasInitExpand] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -55,40 +72,76 @@ export default function ChartOfAccountsPage() {
       .select("*")
       .eq("organization_id", org.organization_id)
       .order("code");
-    if (dbError) setError(dbError.message);
-    else setRows(data ?? []);
-  }, [org]);
+    if (dbError) {
+      setError(dbError.message);
+    } else {
+      const list = data ?? [];
+      setRows(list);
+      if (!hasInitExpand) {
+        setExpandedIds(defaultExpandedIds(list));
+        setHasInitExpand(true);
+      }
+    }
+  }, [org, hasInitExpand]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
-  const filtered = useMemo(() => {
-    const q = search.toLowerCase();
-    return (rows ?? []).filter((a) => {
-      if (typeFilter !== "ALL" && a.account_type !== typeFilter) return false;
-      if (!q) return true;
-      return a.code.toLowerCase().includes(q) || a.name.toLowerCase().includes(q);
-    });
-  }, [rows, search, typeFilter]);
-
-  const grouped = useMemo(() => {
+  const byType = useMemo(() => {
     const map = new Map<AccountType, Account[]>();
     for (const t of TYPE_ORDER) map.set(t, []);
-    for (const a of filtered) map.get(a.account_type)?.push(a);
+    for (const a of rows ?? []) map.get(a.account_type)?.push(a);
     return map;
-  }, [filtered]);
+  }, [rows]);
 
-  // CONTEXT-SENSITIVE PARENTS (Critical COA rule): the Parent Account field
-  // offers CATEGORIES, never every same-type ledger:
-  //   Asset   -> Current Assets / Non-Current Assets (+ sub-categories like
-  //              Property, Plant & Equipment rooted under them)
-  //   Expense -> Cost of Sales / Operating Expenses / Finance Costs /
-  //              Tax Expense / Other Expenses (+ groupings under them)
-  // A category is: (a) an exact allowed section head, or (b) a grouping or
-  // control account whose ROOT ancestor is one — so "Buildings" files under
-  // Non-Current Assets -> PPE, while a plain leaf ledger is never offered.
-  // Root walking handles the migrated hierarchy (migration 094) and the
-  // older flat charts alike; when the chart has no headings yet the
-  // dropdown honestly shows only "None (top level)".
+  const treeByType = useMemo(() => {
+    const out = new Map<
+      AccountType,
+      ReturnType<typeof buildCoaTree> & { visible: ReturnType<typeof visibleCoaNodes> }
+    >();
+    const activeSearch = search.trim();
+    for (const t of TYPE_ORDER) {
+      if (typeFilter !== "ALL" && t !== typeFilter) continue;
+      const list = byType.get(t) ?? [];
+      const built = buildCoaTree(list, activeSearch);
+      const effectiveExpanded = activeSearch
+        ? new Set([...expandedIds, ...built.autoExpandIds])
+        : expandedIds;
+      const visible = visibleCoaNodes(built.nodes, effectiveExpanded);
+      out.set(t, { ...built, visible });
+    }
+    return out;
+  }, [byType, typeFilter, search, expandedIds]);
+
+  const allParentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const tree of treeByType.values()) {
+      for (const pid of tree.parentIds) ids.add(pid);
+    }
+    return ids;
+  }, [treeByType]);
+
+  const totalMatches = useMemo(() => {
+    let n = 0;
+    for (const tree of treeByType.values()) n += tree.nodes.length;
+    return n;
+  }, [treeByType]);
+
+  const toggleNode = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const expandAll = () => setExpandedIds(new Set(allParentIds));
+  const collapseAll = () => setExpandedIds(new Set());
+
+  // CONTEXT-SENSITIVE PARENTS (Critical COA rule): offer category headings
+  // rooted under each type's allowed statement heads.
   const parentOptions = useMemo(() => {
     const sameType = (rows ?? []).filter(
       (a) => a.account_type === form.account_type && a.is_active
@@ -113,9 +166,9 @@ export default function ChartOfAccountsPage() {
     };
     return sameType.filter((a) => {
       const own = (a.name ?? "").trim().toLowerCase();
-      if (headSet.has(own)) return true;                    // (a) exact head
+      if (headSet.has(own)) return true;
       const isCategory = childIds.has(a.id) || a.is_control_account;
-      return isCategory && headSet.has(rootNameOf(a));       // (b) rooted category
+      return isCategory && headSet.has(rootNameOf(a));
     });
   }, [rows, form.account_type]);
 
@@ -138,9 +191,21 @@ export default function ChartOfAccountsPage() {
       description: form.description.trim() || null,
     });
     setSaving(false);
-    if (insertError) { setFormError(insertError.message); return; }
+    if (insertError) {
+      setFormError(insertError.message);
+      return;
+    }
     setModalOpen(false);
-    setForm({ code: "", name: "", account_type: "EXPENSE", parent_account_id: "", description: "" });
+    if (form.parent_account_id) {
+      setExpandedIds((prev) => new Set([...prev, form.parent_account_id]));
+    }
+    setForm({
+      code: "",
+      name: "",
+      account_type: "EXPENSE",
+      parent_account_id: "",
+      description: "",
+    });
     load();
   };
 
@@ -148,10 +213,13 @@ export default function ChartOfAccountsPage() {
     <div className="max-w-6xl mx-auto space-y-6">
       <PageHeader
         title="Chart of Accounts"
-        subtitle="Your organization's ledger structure"
+        subtitle="Hierarchical general ledger tree organized by financial statement categories"
         actions={
           <button
-            onClick={() => { setFormError(null); setModalOpen(true); }}
+            onClick={() => {
+              setFormError(null);
+              setModalOpen(true);
+            }}
             className="flex items-center gap-1.5 px-4 py-2 btn-3d btn-shine rounded-xl bg-ai-500 hover:bg-ai-600 text-white text-sm font-medium transition-colors"
           >
             <Plus className="w-4 h-4" /> Add Account
@@ -159,22 +227,52 @@ export default function ChartOfAccountsPage() {
         }
       />
 
-      <div className="flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            className={`${inputCls} pl-9`}
-            placeholder="Search by code or name…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row gap-3 flex-1">
+          <div className="relative flex-1 max-w-sm">
+            <Search className="w-4 h-4 text-text-muted absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              id="coa-search"
+              name="coa-search"
+              aria-label="Search accounts by code or name"
+              className={`${inputCls} pl-9`}
+              placeholder="Search by code or name…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select
+            id="coa-type-filter"
+            name="coa-type-filter"
+            aria-label="Filter accounts by type"
+            className={`${inputCls} max-w-44`}
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+          >
+            {["ALL", ...TYPE_ORDER].map((t) => (
+              <option key={t} value={t}>
+                {t === "ALL" ? "All types" : t}
+              </option>
+            ))}
+          </select>
         </div>
-        <select className={`${inputCls} max-w-44`} value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}>
-          {["ALL", ...TYPE_ORDER].map((t) => (
-            <option key={t} value={t}>{t === "ALL" ? "All types" : t}</option>
-          ))}
-        </select>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={expandAll}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border-default bg-bg-surface hover:bg-bg-muted text-xs font-medium text-text-secondary transition-colors"
+          >
+            <ChevronsUpDown className="w-3.5 h-3.5" /> Expand All
+          </button>
+          <button
+            type="button"
+            onClick={collapseAll}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border-default bg-bg-surface hover:bg-bg-muted text-xs font-medium text-text-secondary transition-colors"
+          >
+            <ChevronsDownUp className="w-3.5 h-3.5" /> Collapse All
+          </button>
+        </div>
       </div>
 
       {orgLoading || (!rows && !error) ? (
@@ -184,10 +282,18 @@ export default function ChartOfAccountsPage() {
       ) : (
         <div className="space-y-5">
           {TYPE_ORDER.map((t) => {
-            const group = grouped.get(t) ?? [];
-            if (group.length === 0) return null;
+            const tree = treeByType.get(t);
+            if (!tree || tree.nodes.length === 0) return null;
+            const activeSearch = search.trim();
+            const effectiveExpanded = activeSearch
+              ? new Set([...expandedIds, ...tree.autoExpandIds])
+              : expandedIds;
+
             return (
-              <div key={t} className="bg-bg-surface rounded-2xl border border-border-subtle overflow-hidden">
+              <div
+                key={t}
+                className="bg-bg-surface rounded-2xl border border-border-subtle overflow-hidden"
+              >
                 <div className="flex items-center justify-between px-4 py-3 bg-bg-muted/60 border-b border-border-subtle">
                   <div className="flex items-center gap-2">
                     <StatusBadge status={t} />
@@ -195,55 +301,143 @@ export default function ChartOfAccountsPage() {
                       {normalBalanceFor(t) === "DEBIT" ? "Debit" : "Credit"} normal balance
                     </span>
                   </div>
-                  <span className="text-xs text-text-muted">{group.length} accounts</span>
+                  <span className="text-xs text-text-muted">
+                    {tree.nodes.length} accounts
+                  </span>
                 </div>
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="text-left text-[11px] uppercase tracking-wide text-text-muted border-b border-border-subtle">
-                      <th className="px-4 py-2.5 font-medium w-28">Code</th>
-                      <th className="px-4 py-2.5 font-medium">Name</th>
-                      <th className="px-4 py-2.5 font-medium">Type</th>
-                      <th className="px-4 py-2.5 font-medium">Flags</th>
+                      <th className="px-4 py-2.5 font-medium w-44">Code</th>
+                      <th className="px-4 py-2.5 font-medium">Account Hierarchy</th>
+                      <th className="px-4 py-2.5 font-medium w-28">Type</th>
+                      <th className="px-4 py-2.5 font-medium w-44">Flags</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {group.map((a) => (
-                      <tr key={a.id} className={cn(
-                        "border-b border-border-subtle/60 last:border-0 hover:bg-bg-muted/50 transition-colors",
-                        !a.is_active && "opacity-60"
-                      )}>
-                        <td className="px-4 py-2.5 font-medium text-text-primary tabular-nums">{a.code}</td>
-                        <td className="px-4 py-2.5 text-text-primary">
-                          {a.name}
-                          {a.description && (
-                            <span className="block text-xs text-text-muted mt-0.5">{a.description}</span>
+                    {tree.visible.map(({ account: a, depth, hasChildren, subtreeCount }) => {
+                      const isExpanded = effectiveExpanded.has(a.id);
+                      const isGroupHeader = hasChildren || a.is_control_account;
+                      return (
+                        <tr
+                          key={a.id}
+                          className={cn(
+                            "border-b border-border-subtle/60 last:border-0 transition-colors",
+                            isGroupHeader && depth === 0
+                              ? "bg-bg-muted/30 hover:bg-bg-muted/60"
+                              : "hover:bg-bg-muted/40",
+                            !a.is_active && "opacity-60"
                           )}
-                        </td>
-                        <td className="px-4 py-2.5"><StatusBadge status={a.account_type} /></td>
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2 text-[11px] text-text-muted">
-                            {a.is_control_account && (
-                              <span className="inline-flex items-center gap-1">
-                                <ShieldCheck className="w-3.5 h-3.5" /> Control
-                              </span>
-                            )}
-                            {a.is_system && (
-                              <span className="inline-flex items-center gap-1">
-                                <Lock className="w-3.5 h-3.5" /> System
-                              </span>
-                            )}
-                            {!a.is_active && <span className="text-warning-600">Inactive</span>}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                        >
+                          <td className="px-4 py-2.5 font-medium text-text-primary tabular-nums whitespace-nowrap align-top">
+                            <span
+                              className={cn(
+                                "inline-block",
+                                depth > 0 && "text-text-secondary font-normal"
+                              )}
+                              style={{ paddingLeft: `${depth * 14}px` }}
+                            >
+                              {a.code}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2.5 text-text-primary align-top">
+                            <div
+                              className="flex items-start gap-2"
+                              style={{ paddingLeft: `${depth * 22}px` }}
+                            >
+                              {hasChildren ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleNode(a.id)}
+                                  aria-label={`${isExpanded ? "Collapse" : "Expand"} ${a.name}`}
+                                  aria-expanded={isExpanded}
+                                  className="mt-0.5 p-0.5 rounded-md hover:bg-bg-muted text-text-secondary hover:text-text-primary transition-colors shrink-0"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-4 h-4" />
+                                  ) : (
+                                    <ChevronRight className="w-4 h-4" />
+                                  )}
+                                </button>
+                              ) : depth > 0 ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="mt-2 w-2.5 h-px bg-border-default shrink-0 ml-1"
+                                />
+                              ) : (
+                                <span className="w-5 shrink-0" />
+                              )}
+
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {hasChildren && depth === 0 && (
+                                    <FolderTree className="w-3.5 h-3.5 text-ai-500 shrink-0" />
+                                  )}
+                                  <span
+                                    onClick={hasChildren ? () => toggleNode(a.id) : undefined}
+                                    className={cn(
+                                      isGroupHeader ? "font-semibold text-text-primary" : "font-normal",
+                                      hasChildren && "cursor-pointer hover:text-ai-600"
+                                    )}
+                                  >
+                                    {a.name}
+                                  </span>
+                                  {hasChildren && (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-bg-muted text-text-secondary border border-border-subtle">
+                                      {subtreeCount}{" "}
+                                      {a.is_control_account || a.code === "1100" || a.code === "2010"
+                                        ? "sub-ledgers"
+                                        : subtreeCount === 1
+                                        ? "sub-account"
+                                        : "sub-accounts"}
+                                    </span>
+                                  )}
+                                </div>
+                                {a.description && (
+                                  <span className="block text-xs text-text-muted mt-0.5">
+                                    {a.description}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 align-top">
+                            <StatusBadge status={a.account_type} />
+                          </td>
+                          <td className="px-4 py-2.5 align-top">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-text-muted">
+                              {a.is_control_account && (
+                                <span className="inline-flex items-center gap-1 text-ai-600 font-medium">
+                                  <ShieldCheck className="w-3.5 h-3.5" /> Control
+                                </span>
+                              )}
+                              {hasChildren && !a.is_control_account && (
+                                <span className="inline-flex items-center gap-1 text-text-secondary font-medium">
+                                  Group
+                                </span>
+                              )}
+                              {a.is_system && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Lock className="w-3.5 h-3.5" /> System
+                                </span>
+                              )}
+                              {!a.is_active && (
+                                <span className="text-warning-600">Inactive</span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             );
           })}
-          {filtered.length === 0 && (
-            <p className="text-sm text-text-secondary text-center py-8">No accounts match your filters.</p>
+          {totalMatches === 0 && (
+            <p className="text-sm text-text-secondary text-center py-8">
+              No accounts match your filters.
+            </p>
           )}
         </div>
       )}
@@ -253,40 +447,80 @@ export default function ChartOfAccountsPage() {
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-3">
             <div>
-              <label className="text-xs font-medium text-text-secondary">Code *</label>
-              <input className={`${inputCls} mt-1.5`} value={form.code}
+              <label htmlFor="coa-new-code" className="text-xs font-medium text-text-secondary">
+                Code *
+              </label>
+              <input
+                id="coa-new-code"
+                name="coa-new-code"
+                className={`${inputCls} mt-1.5`}
+                value={form.code}
                 onChange={(e) => setForm({ ...form, code: e.target.value })}
-                placeholder="e.g. 6005" />
+                placeholder="e.g. 4000-008"
+              />
               <p className="text-[11px] text-text-muted mt-1">Unique per organization</p>
             </div>
             <div className="col-span-2">
-              <label className="text-xs font-medium text-text-secondary">Name *</label>
-              <input className={`${inputCls} mt-1.5`} value={form.name}
+              <label htmlFor="coa-new-name" className="text-xs font-medium text-text-secondary">
+                Name *
+              </label>
+              <input
+                id="coa-new-name"
+                name="coa-new-name"
+                className={`${inputCls} mt-1.5`}
+                value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="e.g. Software Licenses" />
+                placeholder="e.g. Hardware Accessories Sales"
+              />
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium text-text-secondary">Type *</label>
-              <select className={`${inputCls} mt-1.5`} value={form.account_type}
+              <label htmlFor="coa-new-type" className="text-xs font-medium text-text-secondary">
+                Type *
+              </label>
+              <select
+                id="coa-new-type"
+                name="coa-new-type"
+                className={`${inputCls} mt-1.5`}
+                value={form.account_type}
                 onChange={(e) =>
-                  setForm({ ...form, account_type: e.target.value as AccountType, parent_account_id: "" })
-                }>
-                {TYPE_ORDER.map((t) => <option key={t} value={t}>{t}</option>)}
+                  setForm({
+                    ...form,
+                    account_type: e.target.value as AccountType,
+                    parent_account_id: "",
+                  })
+                }
+              >
+                {TYPE_ORDER.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
               </select>
               <p className="text-[11px] text-text-muted mt-1">
                 Normal balance: {normalBalanceFor(form.account_type)}
               </p>
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">Parent account</label>
-              <select className={`${inputCls} mt-1.5`} value={form.parent_account_id}
-                onChange={(e) => setForm({ ...form, parent_account_id: e.target.value })}>
+              <label htmlFor="coa-new-parent" className="text-xs font-medium text-text-secondary">
+                Parent account
+              </label>
+              <select
+                id="coa-new-parent"
+                name="coa-new-parent"
+                className={`${inputCls} mt-1.5`}
+                value={form.parent_account_id}
+                onChange={(e) =>
+                  setForm({ ...form, parent_account_id: e.target.value })
+                }
+              >
                 <option value="">None (top level)</option>
                 {parentOptions.map((a) => (
-                  <option key={a.id} value={a.id}>{a.code} - {a.name}</option>
+                  <option key={a.id} value={a.id}>
+                    {a.code} - {a.name}
+                  </option>
                 ))}
               </select>
               <p className="text-[11px] text-text-muted mt-1">
@@ -296,24 +530,40 @@ export default function ChartOfAccountsPage() {
           </div>
 
           <div>
-            <label className="text-xs font-medium text-text-secondary">Description</label>
-            <input className={`${inputCls} mt-1.5`} value={form.description}
-              onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            <label htmlFor="coa-new-desc" className="text-xs font-medium text-text-secondary">
+              Description
+            </label>
+            <input
+              id="coa-new-desc"
+              name="coa-new-desc"
+              className={`${inputCls} mt-1.5`}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+            />
           </div>
 
           <p className="text-[11px] text-text-muted">
             Deleting or deactivating accounts with posted activity should be done
             by the AI agent so ledger history stays intact.
           </p>
-          {formError && <p className="text-xs text-error-600 bg-error-50 rounded-xl px-3 py-2">{formError}</p>}
+          {formError && (
+            <p className="text-xs text-error-600 bg-error-50 rounded-xl px-3 py-2">
+              {formError}
+            </p>
+          )}
 
           <div className="flex justify-end gap-2">
-            <button onClick={() => setModalOpen(false)}
-              className="px-4 py-2 rounded-xl text-sm font-medium text-text-secondary hover:text-text-primary transition-colors">
+            <button
+              onClick={() => setModalOpen(false)}
+              className="px-4 py-2 rounded-xl text-sm font-medium text-text-secondary hover:text-text-primary transition-colors"
+            >
               Cancel
             </button>
-            <button onClick={handleSave} disabled={saving}
-              className="px-5 py-2 btn-3d btn-shine rounded-xl bg-ai-500 hover:bg-ai-600 text-white text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="px-5 py-2 btn-3d btn-shine rounded-xl bg-ai-500 hover:bg-ai-600 text-white text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
               {saving ? "Saving…" : "Add Account"}
             </button>
           </div>

@@ -51,13 +51,27 @@ _GENERAL_REVENUE_NAMES = (
     "sales and services revenue",
     "general sales & services revenue",
     "general sales revenue",
+    "general services revenue",
     "operating revenue",
     "sales revenue",
     "service revenue",
     "services revenue",
+    "product sales",
+    "revenue from services",
     "general revenue",
     "revenue",
 )
+
+_SERVICE_KEYWORDS = (
+    "service", "services", "consulting", "advisory", "maintenance", "support",
+    "development", "software", "subscription", "hosting", "saas", "repair",
+    "installation", "training", "retainer", "audit", "design", "marketing",
+)
+
+
+def _is_service_stream(text: Optional[str]) -> bool:
+    low = _norm(text)
+    return any(kw in low for kw in _SERVICE_KEYWORDS)
 
 _LEDGER_SUFFIX = " Sales"
 
@@ -205,11 +219,13 @@ async def resolve_postable_general_revenue(
         if name in by_name:
             return by_name[name]
 
-    # Only if the org has a general parent heading (like "4000 Revenue") that became a grouping
-    # heading due to stream sub-accounts, create/reuse a clean "General Sales Revenue" leaf under it.
+    # Only if the org has a general parent heading (like "4000 Product Sales" or "4000 Revenue")
+    # that became a grouping heading due to stream sub-accounts, create/reuse a clean
+    # "General Sales Revenue" (or "General Services Revenue") leaf under it.
     general_parent = preferred_account or await find_general_revenue(organization_id)
     if general_parent and general_parent.get("id") and str(general_parent["id"]) in group_ids:
-        leaf_name = "General Sales Revenue"
+        is_svc = _norm(general_parent.get("name")) == "revenue from services"
+        leaf_name = "General Services Revenue" if is_svc else "General Sales Revenue"
         for r in rows:
             if _norm(r.get("name")) == _norm(leaf_name) and str(r.get("id") or "") not in group_ids:
                 return r
@@ -222,7 +238,7 @@ async def resolve_postable_general_revenue(
                 account_type="REVENUE",
                 normal_balance="CREDIT",
                 parent_account_id=uuid.UUID(str(general_parent["id"])),
-                description="General sales & services revenue leaf account under Revenue heading.",
+                description=f"{leaf_name} leaf account under {general_parent.get('name') or 'Revenue'} heading.",
             )
             if created:
                 log.info("revenue_ledger.general_leaf_created", code=code, name=leaf_name)
@@ -286,63 +302,95 @@ async def resolve_revenue_account(
     return None, label, "ambiguous"
 
 
-REVENUE_PARENT_NAME = "Revenue"
+PRODUCT_REVENUE_PARENT_NAME = "Product Sales"
+SERVICE_REVENUE_PARENT_NAME = "Revenue from Services"
+REVENUE_PARENT_NAME = PRODUCT_REVENUE_PARENT_NAME
 
 
 async def ensure_revenue_parent(
     organization_id: uuid.UUID,
+    *,
+    item_description: Optional[str] = None,
+    is_service: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
-    """The account that dedicated stream ledgers hang under — created if needed.
+    """Return (or create) the category parent heading for a revenue stream.
 
-    Prefers an existing GENERAL revenue account ("Operating Revenue", "Revenue",
-    ...).  When the chart contains only SPECIFIC stream accounts (for example a
-    software house whose revenue accounts are "Software Development Revenue",
-    "Consulting Revenue", ...), it creates a root "Revenue" heading instead.
-
-    Without this, a goods sale's ledger would be parented to whichever specific
-    service stream happened to sort first — reporting "Mobile Phone Sales" as a
-    child of "Software Development Revenue", which is exactly the kind of
-    nonsense this feature exists to prevent.
+    Organizes revenue under two top-level headings:
+      - ``4000 Product Sales`` (product/goods revenue sub-accounts ``4000-001``...)
+      - ``4001 Revenue from Services`` (service revenue sub-accounts ``4001-001``...)
+    Falls back to existing ``Operating Revenue`` / ``Revenue`` on legacy charts
+    when present and specific split headings are not yet created.
     """
+    rows = await list_revenue_accounts(organization_id)
+    service_mode = is_service if is_service is not None else _is_service_stream(item_description)
+
+    if service_mode:
+        for row in rows:
+            if _norm(row.get("name")) == _norm(SERVICE_REVENUE_PARENT_NAME):
+                return row
+        for row in rows:
+            if _norm(row.get("name")) == "services revenue" and not row.get("parent_account_id"):
+                return row
+        code = await a_repo.next_available_code(organization_id, "4001")
+        created = await a_repo.create_account(
+            organization_id=organization_id,
+            code=code,
+            name=SERVICE_REVENUE_PARENT_NAME,
+            account_type="REVENUE",
+            normal_balance="CREDIT",
+            parent_account_id=None,
+            description="Parent heading for service revenue sub-accounts.",
+        )
+        log.info("revenue_ledger.parent_created", code=code, name=SERVICE_REVENUE_PARENT_NAME)
+        return created
+
+    for target_name in (
+        _norm(PRODUCT_REVENUE_PARENT_NAME),
+        "operating revenue",
+        "revenue",
+    ):
+        for row in rows:
+            if _norm(row.get("name")) == target_name:
+                return row
+
     general = await find_general_revenue(organization_id)
     if general is not None:
         return general
-
-    rows = await list_revenue_accounts(organization_id)
-    for row in rows:
-        if _norm(row.get("name")) == _norm(REVENUE_PARENT_NAME):
-            return row
 
     code = await a_repo.next_available_code(organization_id, "4000")
     created = await a_repo.create_account(
         organization_id=organization_id,
         code=code,
-        name=REVENUE_PARENT_NAME,
+        name=PRODUCT_REVENUE_PARENT_NAME,
         account_type="REVENUE",
         normal_balance="CREDIT",
         parent_account_id=None,
-        description=(
-            "Revenue heading — dedicated revenue-stream ledgers group under this."
-        ),
+        description="Parent heading for product sales revenue sub-accounts.",
     )
-    log.info("revenue_ledger.parent_created", code=code, name=REVENUE_PARENT_NAME)
+    log.info("revenue_ledger.parent_created", code=code, name=PRODUCT_REVENUE_PARENT_NAME)
     return created
 
 
 async def find_parent_revenue(
     organization_id: uuid.UUID,
+    *,
+    item_description: Optional[str] = None,
+    is_service: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
-    """The revenue account a NEW dedicated ledger should hang under.
-
-    Prefers the organisation's general revenue account (exact name match), then
-    any root-level revenue account, then the first revenue account.  This makes
-    the child a CHILD of Revenue rather than a new root — the hierarchy the
-    reporting views already roll up.
-    """
+    """The revenue heading a NEW dedicated ledger should hang under."""
     rows = await list_revenue_accounts(organization_id)
     if not rows:
         return None
     by_name = {_norm(r.get("name")): r for r in rows}
+    service_mode = is_service if is_service is not None else _is_service_stream(item_description)
+    preferred_names = (
+        (_norm(SERVICE_REVENUE_PARENT_NAME), "services revenue")
+        if service_mode
+        else (_norm(PRODUCT_REVENUE_PARENT_NAME), "operating revenue", "revenue")
+    )
+    for name in preferred_names:
+        if name in by_name:
+            return by_name[name]
     for name in _GENERAL_REVENUE_NAMES:
         if name in by_name:
             return by_name[name]
@@ -353,18 +401,16 @@ async def find_parent_revenue(
 async def _next_child_code(
     organization_id: uuid.UUID, parent: Optional[Dict[str, Any]]
 ) -> str:
-    """An unused code one above the parent's (4000 -> 4001, then 4002, ...).
-
-    ``next_available_code`` probes forward, so a collision can never overwrite
-    or steal an existing account's code.
-    """
-    base = 4001
-    if parent is not None:
+    """Allocate a hierarchical child code under *parent* (4000 -> 4000-001, 4001 -> 4001-001)."""
+    parent_code = str((parent or {}).get("code") or "").strip()
+    if parent_code:
         try:
-            base = int(str(parent.get("code") or "").strip()) + 1
-        except (TypeError, ValueError):
-            base = 4001
-    return await a_repo.next_available_code(organization_id, str(base))
+            return await a_repo.next_hierarchical_child_code(
+                organization_id, parent_code, width=3
+            )
+        except Exception:
+            pass
+    return await a_repo.next_available_code(organization_id, "4000-001")
 
 
 async def create_stream_ledger(
@@ -372,18 +418,15 @@ async def create_stream_ledger(
     label: str,
     *,
     parent: Optional[Dict[str, Any]] = None,
+    item_description: Optional[str] = None,
+    is_service: Optional[bool] = None,
 ) -> tuple[Optional[Dict[str, Any]], bool]:
     """Create (or return) the dedicated ledger for *label*.
 
     Returns ``(account, created)``.  Idempotent: if the ledger already exists it
     is returned with ``created=False``.  The account is created as a CHILD of the
-    revenue parent, never as a new root, so the chart hierarchy and the
-    reporting roll-up stay intact.
-
-    Concurrency-safe: two requests creating the same ledger race between the
-    lookup and the insert; the ``(organization_id, code)`` unique constraint
-    makes exactly one insert win, and the loser recovers by re-fetching the
-    winner instead of failing the sale or duplicating the account.
+    appropriate revenue heading (``4000 Product Sales`` -> ``4000-001``... or
+    ``4001 Revenue from Services`` -> ``4001-001``...), never as a flat sibling.
     """
     existing = await find_stream_ledger(organization_id, label)
     if existing is not None:
@@ -395,7 +438,11 @@ async def create_stream_ledger(
         )
         return existing, False
 
-    parent = parent or await ensure_revenue_parent(organization_id)
+    parent = parent or await ensure_revenue_parent(
+        organization_id,
+        item_description=item_description or label,
+        is_service=is_service,
+    )
     code = await _next_child_code(organization_id, parent)
     ledger_name = suggest_ledger_name(label)
     log.info(
@@ -596,7 +643,14 @@ async def propose_revenue_structure_with_llm(
     is_service = any(k in label.lower() for k in ("service", "consulting", "maintenance", "development", "support", "subscription", "design", "repair", "fee", "advisory"))
 
     fallback_dedicated = suggest_ledger_name(label)
-    fallback_parent = (general or {}).get("name") or ("Services Revenue" if is_service else "Revenue")
+    fallback_parent = (
+        SERVICE_REVENUE_PARENT_NAME if is_service else PRODUCT_REVENUE_PARENT_NAME
+    )
+    if rows:
+        for r in rows:
+            if _norm(r.get("name")) == _norm(fallback_parent):
+                fallback_parent = r.get("name") or fallback_parent
+                break
 
     fallback_related = None
     if is_service:

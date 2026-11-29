@@ -11,7 +11,12 @@ describe("allowedParentHeads", () => {
     expect(allowedParentHeads("ASSET")).toEqual(["Current Assets", "Non-Current Assets"]);
     expect(allowedParentHeads("LIABILITY")).toEqual(["Current Liabilities", "Non-Current Liabilities"]);
     expect(allowedParentHeads("EXPENSE")).toEqual(EXPENSE_PARENT_HEADS);
-    expect(allowedParentHeads("REVENUE")).toEqual(["Operating Revenue", "Other Income"]);
+    expect(allowedParentHeads("REVENUE")).toEqual([
+      "Product Sales",
+      "Revenue from Services",
+      "Operating Revenue",
+      "Other Income",
+    ]);
     expect(allowedParentHeads("EQUITY")).toEqual(["Equity"]);
   });
 

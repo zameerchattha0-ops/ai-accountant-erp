@@ -211,3 +211,36 @@ async def next_available_code(
     raise ValueError(
         f"No free account code found near '{code}' after {max_probes} probes"
     )
+
+
+async def next_hierarchical_child_code(
+    organization_id: uuid.UUID,
+    parent_code: str,
+    *,
+    width: int = 3,
+    max_probes: int = 500,
+) -> str:
+    """Allocate the next unused hierarchical child code (e.g. '4000-001', '4001-002').
+
+    Reads existing organization codes (active and inactive) to guarantee no
+    collision against the ``(organization_id, code)`` unique constraint.
+    """
+    base = str(parent_code or "").strip()
+    if not base:
+        raise ValueError("parent_code must be non-empty for hierarchical child code")
+    existing_rows = await fetch_many(
+        "accounts",
+        filters={"organization_id": str(organization_id)},
+        select="code",
+        limit=2000,
+    )
+    taken = {str(r.get("code") or "").strip() for r in existing_rows or ()}
+    for index in range(1, max_probes + 1):
+        candidate = f"{base}-{index:0{width}d}"
+        if candidate not in taken and not await get_account_by_code(
+            organization_id, code=candidate
+        ):
+            return candidate
+    raise ValueError(
+        f"No free hierarchical child code under '{base}' after {max_probes} probes"
+    )

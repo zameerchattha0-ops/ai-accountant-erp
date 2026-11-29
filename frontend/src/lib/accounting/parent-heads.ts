@@ -20,7 +20,12 @@ export const EXPENSE_PARENT_HEADS = [
   "Tax Expense",
   "Other Expenses",
 ] as const;
-export const REVENUE_PARENT_HEADS = ["Operating Revenue", "Other Income"] as const;
+export const REVENUE_PARENT_HEADS = [
+  "Product Sales",
+  "Revenue from Services",
+  "Operating Revenue",
+  "Other Income",
+] as const;
 
 export const PARENT_HEADS_BY_TYPE: Record<string, readonly string[]> = {
   ASSET: ASSET_PARENT_HEADS,

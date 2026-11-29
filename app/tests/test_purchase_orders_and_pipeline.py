@@ -1272,6 +1272,64 @@ async def test_party_control_prefers_canonical_code_and_invoice_avoids_stream_hi
     assert picked_rev["code"] == "4009"
 
 
+@pytest.mark.asyncio
+async def test_control_account_prefers_1100_2010_when_parented_and_revenue_subcodes():
+    """Canonical 1100/2010 win even with parent_account_id set, and revenue streams get 4000-001 / 4001-001 codes."""
+    from app.services import party_ledger_service, revenue_ledger_service
+
+    org_id = uuid.uuid4()
+    ca_id = str(uuid.uuid4())
+    cl_id = str(uuid.uuid4())
+    ar_1100_parented = {"id": str(uuid.uuid4()), "code": "1100", "name": "Accounts Receivable", "account_type": "ASSET", "parent_account_id": ca_id}
+    ar_1101_flat = {"id": str(uuid.uuid4()), "code": "1101", "name": "Accounts Receivable", "account_type": "ASSET", "parent_account_id": None}
+    ap_2010_parented = {"id": str(uuid.uuid4()), "code": "2010", "name": "Accounts Payable", "account_type": "LIABILITY", "parent_account_id": cl_id}
+    ap_2011_flat = {"id": str(uuid.uuid4()), "code": "2011", "name": "Accounts Payable", "account_type": "LIABILITY", "parent_account_id": None}
+
+    with patch("app.repositories.account_repository.get_chart_of_accounts", new=AsyncMock(side_effect=[
+        [ar_1101_flat, ar_1100_parented],
+        [ap_2011_flat, ap_2010_parented],
+    ])):
+        picked_ar = await party_ledger_service.control_account(org_id, kind=party_ledger_service.RECEIVABLE)
+        picked_ap = await party_ledger_service.control_account(org_id, kind=party_ledger_service.PAYABLE)
+    assert picked_ar["code"] == "1100"
+    assert picked_ap["code"] == "2010"
+
+    prod_head = {"id": str(uuid.uuid4()), "code": "4000", "name": "Product Sales", "account_type": "REVENUE", "parent_account_id": None}
+    svc_head = {"id": str(uuid.uuid4()), "code": "4001", "name": "Revenue from Services", "account_type": "REVENUE", "parent_account_id": None}
+    existing = [prod_head, svc_head, {"id": str(uuid.uuid4()), "code": "4000-001", "name": "chairs Sales", "account_type": "REVENUE", "parent_account_id": prod_head["id"]}]
+
+    created_calls = []
+
+    async def _fake_create_account(**kw):
+        row = {"id": str(uuid.uuid4()), **kw}
+        existing.append(row)
+        created_calls.append(row)
+        return row
+
+    async def _fake_get_by_code(org, *, code):
+        return next((r for r in existing if r.get("code") == code), None)
+
+    async def _fake_fetch_many(table, *, filters=None, select=None, limit=None, **kw):
+        if table == "accounts":
+            return existing
+        return []
+
+    with patch("app.services.revenue_ledger_service.list_revenue_accounts", new=AsyncMock(side_effect=lambda *_: list(existing))), \
+         patch("app.repositories.account_repository.fetch_many", new=AsyncMock(side_effect=_fake_fetch_many)), \
+         patch("app.repositories.account_repository.get_account_by_code", new=AsyncMock(side_effect=_fake_get_by_code)), \
+         patch("app.repositories.account_repository.create_account", new=AsyncMock(side_effect=_fake_create_account)):
+        prod_acc, prod_created = await revenue_ledger_service.create_stream_ledger(org_id, "Network Switches")
+        svc_acc, svc_created = await revenue_ledger_service.create_stream_ledger(org_id, "IT Consulting Services")
+
+    assert prod_created is True
+    assert prod_acc["code"] == "4000-002"
+    assert str(prod_acc["parent_account_id"]) == prod_head["id"]
+    assert svc_created is True
+    assert svc_acc["code"] == "4001-001"
+    assert str(svc_acc["parent_account_id"]) == svc_head["id"]
+
+
+
 
 
 

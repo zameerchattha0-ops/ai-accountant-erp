@@ -1,3 +1,4 @@
+import type { PurchaseOrder } from "@/lib/api/client";
 import type { PrintDoc, PrintDocItem } from "./types";
 import { ACCENTS, fmtDate } from "./types";
 
@@ -17,16 +18,35 @@ const partyName = (p: unknown): string => {
 
 interface CommonMeta {
   orgName: string;
+  orgLogoUrl?: string | null;
   orgTaxNumber?: string | null;
+  orgStrn?: string | null;
+  currencyCode?: string;
   partyLabel: string;
   party: unknown;
   partyEmail?: string | null;
   partyTaxNumber?: string | null;
 }
 
-const metaDoc = (m: CommonMeta): Pick<PrintDoc, "orgName" | "orgTaxNumber" | "partyLabel" | "partyName" | "partyEmail" | "partyTaxNumber"> => ({
+const metaDoc = (
+  m: CommonMeta
+): Pick<
+  PrintDoc,
+  | "orgName"
+  | "orgLogoUrl"
+  | "orgTaxNumber"
+  | "orgStrn"
+  | "currencyCode"
+  | "partyLabel"
+  | "partyName"
+  | "partyEmail"
+  | "partyTaxNumber"
+> => ({
   orgName: m.orgName,
+  orgLogoUrl: m.orgLogoUrl ?? null,
   orgTaxNumber: m.orgTaxNumber,
+  orgStrn: m.orgStrn ?? null,
+  currencyCode: m.currencyCode ?? "PKR",
   partyLabel: m.partyLabel,
   partyName: partyName(m.party),
   partyEmail: m.partyEmail ?? null,
@@ -184,5 +204,180 @@ export function buildBillDoc(b: Record<string, unknown>, items: Record<string, u
       paidTone: "debit",
     },
     notes: (b.notes as string) ?? null,
+    signatures: ["Prepared By", "Accounts Approval", "Authorized Signatory"],
+  };
+}
+
+/* Procurement documents (RFQ, Purchase Order, Goods Received Note) → PrintDoc */
+export function buildPurchaseOrderDoc(
+  order: PurchaseOrder,
+  orgMeta: {
+    orgName: string;
+    orgLogoUrl?: string | null;
+    orgTaxNumber?: string | null;
+    orgStrn?: string | null;
+    currencyCode?: string;
+  }
+): PrintDoc {
+  const numUpper = String(order.po_number || "").toUpperCase();
+  const isRfq = numUpper.startsWith("RFQ") || order.status === "RFQ";
+  const isGrn = numUpper.startsWith("GRN") || order.status === "RECEIVED";
+
+  const docKind = isGrn
+    ? {
+        title: "Goods Received Note",
+        accent: ACCENTS.grn,
+        dateLabel: "Receipt Date",
+        itemsTitle: "Received & Inspected Items",
+        quantityTitle: "Qty Received",
+        signatures: [
+          "Received & Counted By",
+          "Quality / Inspection Officer",
+          "Warehouse Storekeeper",
+        ],
+      }
+    : isRfq
+    ? {
+        title: "Request for Quotation",
+        accent: ACCENTS.rfq,
+        dateLabel: "RFQ Issue Date",
+        itemsTitle: "Requested Goods / Services",
+        quantityTitle: "Requested Qty",
+        signatures: [
+          "Prepared By (Procurement)",
+          "Department Review",
+          "Vendor Quote Confirmation",
+        ],
+      }
+    : {
+        title: "Purchase Order",
+        accent: ACCENTS.po,
+        dateLabel: "Order Date",
+        itemsTitle: "Ordered Line Items",
+        quantityTitle: "Order Qty",
+        signatures: [
+          "Prepared By",
+          "Procurement Manager",
+          "Supplier Acceptance",
+        ],
+      };
+
+  const items: PrintDocItem[] = (order.items ?? []).map((it) => ({
+    description: String(it.description || "-"),
+    quantity: Number(it.quantity ?? 0),
+    unitPrice: Number(it.unit_price ?? 0),
+    tax: Number(it.tax_amount ?? 0),
+    lineTotal: Number(it.line_total ?? Number(it.quantity ?? 0) * Number(it.unit_price ?? 0)),
+  }));
+
+  const chainTrail =
+    order.chain && order.chain.length > 0
+      ? order.chain.map((n) => n.doc_number).join(" -> ")
+      : [
+          order.source_rfq_number,
+          order.source_po_number,
+          order.source_grn_number,
+          order.accrual_bill_number,
+          order.payment_number,
+        ]
+          .filter(Boolean)
+          .join(" -> ");
+
+  const metaRows: { label: string; value: string }[] = [
+    { label: docKind.dateLabel, value: fmtDate(order.order_date ?? null) },
+    {
+      label: isGrn ? "Reference Delivery" : "Expected Delivery",
+      value: fmtDate(order.expected_delivery_date ?? null),
+    },
+    {
+      label: "Currency",
+      value: order.currency_code || orgMeta.currencyCode || "PKR",
+    },
+  ];
+  if (chainTrail) {
+    metaRows.push({ label: "Traceability", value: chainTrail });
+  }
+  if (order.accrual_bill_number) {
+    metaRows.push({
+      label: "Accrual Bill",
+      value: `${order.accrual_bill_number} (${order.accrual_bill_status || "OPEN"})`,
+    });
+  }
+
+  return {
+    title: docKind.title,
+    docNumber: String(order.po_number || "-"),
+    status: String(order.status || "ORDERED"),
+    accent: docKind.accent.gradient,
+    accentSolid: docKind.accent.solid,
+    currencyCode: order.currency_code || orgMeta.currencyCode || "PKR",
+    orgName: orgMeta.orgName,
+    orgLogoUrl: orgMeta.orgLogoUrl ?? null,
+    orgTaxNumber: orgMeta.orgTaxNumber ?? null,
+    orgStrn: orgMeta.orgStrn ?? null,
+    partyLabel: isRfq ? "Supplier (Vendor)" : isGrn ? "Received From (Supplier)" : "Vendor / Supplier",
+    partyName: order.supplier_name || "-",
+    partyEmail: order.supplier_email ?? null,
+    metaRows,
+    items,
+    itemsTitle: docKind.itemsTitle,
+    quantityTitle: docKind.quantityTitle,
+    totals: {
+      subtotal: Number(order.subtotal ?? 0),
+      tax: Number(order.tax_total ?? 0),
+      total: Number(order.total ?? 0),
+    },
+    notes: order.notes ?? null,
+    terms: order.terms ?? null,
+    signatures: docKind.signatures,
+  };
+}
+
+/* Sales invoice → normalized PrintDoc (for vector PDF & .tex export) */
+export function buildInvoicePrintDoc(
+  inv: Record<string, unknown>,
+  items: Record<string, unknown>[],
+  m: CommonMeta
+): PrintDoc {
+  const accent = ACCENTS.invoice;
+  const lines: PrintDocItem[] = items.map((it) => ({
+    description: String(it.description ?? "-"),
+    quantity: Number(it.quantity ?? 0),
+    unitPrice: Number(it.unit_price ?? 0),
+    discount: Number(it.discount_amount ?? 0),
+    tax: Number(it.tax_amount ?? 0),
+    lineTotal: Number(it.line_total ?? 0),
+  }));
+  const paid = Number(inv.amount_paid ?? 0);
+  const total = Number(inv.total ?? 0);
+  return {
+    title: "Sales Invoice",
+    docNumber: String(inv.invoice_number ?? "-"),
+    status: String(inv.status ?? "DRAFT"),
+    accent: accent.gradient,
+    accentSolid: accent.solid,
+    ...metaDoc({
+      ...m,
+      currencyCode: String(inv.currency_code ?? m.currencyCode ?? "PKR"),
+    }),
+    metaRows: [
+      { label: "Invoice Date", value: fmtDate((inv.invoice_date as string) ?? null) },
+      { label: "Due Date", value: fmtDate((inv.due_date as string) ?? null) },
+      { label: "Currency", value: String(inv.currency_code ?? m.currencyCode ?? "PKR") },
+    ],
+    items: lines,
+    itemsTitle: "Invoiced Items",
+    totals: {
+      subtotal: Number(inv.subtotal ?? 0),
+      discount: Number(inv.discount_total ?? 0),
+      tax: Number(inv.tax_total ?? 0),
+      total,
+      paid,
+      balance: Math.max(0, total - paid),
+      paidTone: "debit",
+    },
+    notes: (inv.notes as string) ?? null,
+    terms: (inv.terms as string) ?? null,
+    signatures: ["Prepared By", "Authorized Signatory", "Customer Acknowledgement"],
   };
 }

@@ -12,16 +12,230 @@ import type { PrintDoc } from "./types";
  */
 export default function DocTemplate({
   doc,
-  variant = "modern",
+  variant = "latex",
 }: {
   doc: PrintDoc;
-  variant?: "modern" | "professional" | "minimal";
+  variant?: "latex" | "modern" | "professional" | "minimal";
 }) {
   const num = (n: number) =>
     n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const isDraft = doc.status?.toLowerCase() === "draft";
   const isNegative = doc.totals.paidTone === "credit";
+  const curr = doc.currencyCode || "PKR";
+  const signatures = doc.signatures?.length
+    ? doc.signatures
+    : ["Prepared By", "Authorized Signatory"];
+
+  if (variant === "latex") {
+    return (
+      <div className="bg-white text-slate-900 border border-slate-200 print:border-0 print:shadow-none shadow-sm font-serif max-w-[210mm] mx-auto">
+        {/* Enterprise Letterhead Band */}
+        <div className="px-10 pt-10 pb-5 border-b-2 border-slate-900 flex flex-wrap justify-between items-start gap-6">
+          <div className="flex items-start gap-4">
+            {doc.orgLogoUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={doc.orgLogoUrl}
+                alt={doc.orgName}
+                className="w-14 h-14 object-contain rounded-md border border-slate-200 p-1 bg-white shrink-0"
+              />
+            )}
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-950">{doc.orgName}</h1>
+              {(doc.orgTaxNumber || doc.orgStrn) && (
+                <p className="text-xs font-sans text-slate-600 mt-1 space-x-3">
+                  {doc.orgTaxNumber && <span>NTN: {doc.orgTaxNumber}</span>}
+                  {doc.orgStrn && <span>STRN: {doc.orgStrn}</span>}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="text-right">
+            <p className="text-lg font-bold uppercase tracking-[0.18em] text-slate-900">
+              {doc.title}
+            </p>
+            <p className="text-base font-mono tabular-nums font-semibold text-slate-800 mt-0.5">
+              {doc.docNumber}
+            </p>
+            <span className="inline-block mt-1.5 px-2.5 py-0.5 border border-slate-800 font-sans text-[10px] font-bold uppercase tracking-widest text-slate-800">
+              {doc.status}
+            </span>
+          </div>
+        </div>
+
+        {/* Counterparty & Document Metadata Grid */}
+        <div className="px-10 py-5 border-b border-slate-300 grid grid-cols-1 sm:grid-cols-2 gap-6">
+          <div>
+            <p className="font-sans text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500 mb-1">
+              {doc.partyLabel}
+            </p>
+            <p className="text-base font-bold text-slate-900">{doc.partyName || "-"}</p>
+            {doc.partyEmail && <p className="text-xs font-sans text-slate-600 mt-0.5">{doc.partyEmail}</p>}
+            {doc.partyTaxNumber && (
+              <p className="text-xs font-sans text-slate-600">NTN: {doc.partyTaxNumber}</p>
+            )}
+          </div>
+          <div className="sm:border-l sm:border-slate-200 sm:pl-6 space-y-1.5 text-xs">
+            {doc.metaRows.map((m) => (
+              <div key={m.label} className="flex justify-between gap-4">
+                <span className="font-sans text-slate-500 uppercase tracking-wider text-[10px] pt-0.5">
+                  {m.label}
+                </span>
+                <span className="font-semibold tabular-nums text-right text-slate-900">{m.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Booktabs-Style Line Item Grid */}
+        <div className="px-10 py-6">
+          <table className="w-full text-sm border-collapse">
+            <thead>
+              <tr className="border-t-2 border-b border-slate-900 text-left font-sans text-[11px] uppercase tracking-wider text-slate-700">
+                <th className="py-2.5 pr-3 w-10 font-bold">#</th>
+                <th className="py-2.5 pr-4 font-bold">{doc.itemsTitle ?? "Item / Description"}</th>
+                <th className="py-2.5 px-3 font-bold text-right w-24">
+                  {doc.quantityTitle ?? "Qty"}
+                </th>
+                <th className="py-2.5 px-3 font-bold text-right w-32">
+                  {doc.unitTitle ?? "Unit Price"} ({curr})
+                </th>
+                <th className="py-2.5 pl-3 font-bold text-right w-32">Amount ({curr})</th>
+              </tr>
+            </thead>
+            <tbody>
+              {doc.items.length === 0 ? (
+                <tr className="border-b-2 border-slate-900">
+                  <td colSpan={5} className="py-6 text-center text-xs italic text-slate-400">
+                    No line items recorded
+                  </td>
+                </tr>
+              ) : (
+                doc.items.map((it, i) => (
+                  <tr
+                    key={i}
+                    className={
+                      i === doc.items.length - 1
+                        ? "border-b-2 border-slate-900"
+                        : "border-b border-slate-200"
+                    }
+                  >
+                    <td className="py-2.5 pr-3 tabular-nums text-xs text-slate-500">{i + 1}</td>
+                    <td className="py-2.5 pr-4 text-slate-900">
+                      <span className="font-medium">{it.description}</span>
+                      {it.discount != null && it.discount > 0 && (
+                        <span className="block text-[11px] font-sans text-slate-500">
+                          Discount: -{num(it.discount)}
+                        </span>
+                      )}
+                      {it.tax != null && it.tax > 0 && (
+                        <span className="block text-[11px] font-sans text-slate-500">
+                          Tax: +{num(it.tax)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums font-mono text-xs">
+                      {it.quantity}
+                    </td>
+                    <td className="py-2.5 px-3 text-right tabular-nums font-mono text-xs text-slate-700">
+                      {num(it.unitPrice)}
+                    </td>
+                    <td className="py-2.5 pl-3 text-right tabular-nums font-mono text-xs font-bold text-slate-950">
+                      {num(it.lineTotal)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+
+          {/* Booktabs Summary Block */}
+          <div className="mt-6 flex justify-end">
+            <div className="w-72 space-y-1.5 text-sm">
+              {doc.totals.subtotal != null && (
+                <div className="flex justify-between text-slate-600">
+                  <span className="font-sans text-xs">Subtotal ({curr})</span>
+                  <span className="font-mono tabular-nums text-xs">{num(doc.totals.subtotal)}</span>
+                </div>
+              )}
+              {doc.totals.discount != null && doc.totals.discount > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span className="font-sans text-xs">Discount</span>
+                  <span className="font-mono tabular-nums text-xs">- {num(doc.totals.discount)}</span>
+                </div>
+              )}
+              {doc.totals.tax != null && doc.totals.tax > 0 && (
+                <div className="flex justify-between text-slate-600">
+                  <span className="font-sans text-xs">Tax ({curr})</span>
+                  <span className="font-mono tabular-nums text-xs">{num(doc.totals.tax)}</span>
+                </div>
+              )}
+              <div className="pt-2 pb-1 border-t border-b-2 border-slate-900 flex justify-between font-bold text-base">
+                <span>Total ({curr})</span>
+                <span className="font-mono tabular-nums">{num(doc.totals.total)}</span>
+              </div>
+              {doc.totals.paid != null && doc.totals.paid > 0 && (
+                <>
+                  <div className="flex justify-between text-slate-600 pt-1">
+                    <span className="font-sans text-xs">{doc.totals.paidLabel ?? "Paid"}</span>
+                    <span className="font-mono tabular-nums text-xs">- {num(doc.totals.paid)}</span>
+                  </div>
+                  {doc.totals.balance != null && (
+                    <div className="flex justify-between font-bold text-slate-950 border-t border-slate-300 pt-1">
+                      <span className="font-sans text-xs">
+                        {doc.totals.balanceLabel ?? "Balance Due"}
+                      </span>
+                      <span className="font-mono tabular-nums text-sm">
+                        {num(doc.totals.balance)}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {(doc.notes || doc.terms) && (
+          <div className="px-10 pb-6 grid sm:grid-cols-2 gap-6 border-t border-slate-200 pt-4 text-xs">
+            {doc.notes && (
+              <div>
+                <p className="font-sans text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1">
+                  {doc.notesTitle ?? "Notes"}
+                </p>
+                <p className="text-slate-700 whitespace-pre-line">{doc.notes}</p>
+              </div>
+            )}
+            {doc.terms && (
+              <div>
+                <p className="font-sans text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1">
+                  {doc.termsTitle ?? "Terms & Conditions"}
+                </p>
+                <p className="text-slate-700 whitespace-pre-line">{doc.terms}</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Signature Blocks */}
+        <div className="px-10 pt-10 pb-6 grid grid-cols-2 sm:grid-cols-3 gap-8">
+          {signatures.map((sig) => (
+            <div key={sig} className="pt-6 border-t border-slate-500 text-center">
+              <p className="font-sans text-[11px] font-semibold text-slate-700 uppercase tracking-wider">
+                {sig}
+              </p>
+            </div>
+          ))}
+        </div>
+
+        <div className="bg-slate-50 px-10 py-3 text-[11px] font-sans text-slate-500 text-center border-t border-slate-300 print:bg-white">
+          {doc.orgName} · {doc.title} {doc.docNumber} · LaTeX Typeset Enterprise Document
+        </div>
+      </div>
+    );
+  }
 
   if (variant === "professional") {
     return (

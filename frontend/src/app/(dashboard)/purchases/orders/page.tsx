@@ -14,7 +14,12 @@ import {
   GitBranch,
   ExternalLink,
   CreditCard,
+  Printer,
+  Download,
+  FileCode2,
 } from "lucide-react";
+import { buildPurchaseOrderDoc } from "@/components/print/build";
+import { downloadDocLatex, downloadDocPdf } from "@/components/print/pdf-export";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { formatCurrency } from "@/lib/utils/currency";
 import Modal from "@/components/shared/Modal";
@@ -804,6 +809,17 @@ export default function PurchaseOrdersPage() {
                                     <X className="w-3.5 h-3.5" />
                                   </button>
                                 )}
+                              <Link
+                                href={
+                                  currentStage.stage === "BILLED" && currentStage.latestDocId
+                                    ? `/purchases/bills/${currentStage.latestDocId}`
+                                    : `/purchases/orders/${currentStage.latestDocId || order.id}`
+                                }
+                                className="p-1 rounded-lg text-text-muted hover:text-ai-600 hover:bg-ai-50 text-xs transition-colors"
+                                title={`Print / Download PDF (${currentStage.latestDocNumber || order.po_number})`}
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </Link>
                             </>
                           ) : (
                             <>
@@ -889,6 +905,17 @@ export default function PurchaseOrdersPage() {
                                   {order.payment_number}
                                 </Link>
                               )}
+                              <Link
+                                href={
+                                  order.record_type === "BILL"
+                                    ? `/purchases/bills/${order.id}`
+                                    : `/purchases/orders/${order.id}`
+                                }
+                                className="p-1 rounded-lg text-text-muted hover:text-ai-600 hover:bg-ai-50 text-xs transition-colors"
+                                title={`Print / Download PDF (${order.po_number})`}
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </Link>
                               {!order.is_promoted &&
                                 order.status !== "CANCELLED" &&
                                 order.status !== "BILLED" && (
@@ -1323,15 +1350,53 @@ export default function PurchaseOrdersPage() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              {viewingOrder.record_type === "BILL" && (
-                <Link
-                  href={`/purchases/bills/${viewingOrder.id}`}
-                  className="px-4 py-1.5 rounded-xl bg-ai-500 text-white text-xs font-medium hover:bg-ai-600 inline-flex items-center gap-1"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" /> Print / Open Purchase Bill
-                </Link>
-              )}
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadDocPdf(
+                    buildPurchaseOrderDoc(viewingOrder, {
+                      orgName: org?.legal_name ?? org?.name ?? "Your Company",
+                      orgLogoUrl: org?.logo_url ?? null,
+                      orgTaxNumber: org?.tax_number ?? null,
+                      orgStrn: org?.strn ?? null,
+                      currencyCode: org?.base_currency_code ?? "PKR",
+                    })
+                  )
+                }
+                className="px-3.5 py-1.5 rounded-xl bg-ai-500 text-white text-xs font-medium hover:bg-ai-600 inline-flex items-center gap-1.5 transition-colors"
+                title="Download A4 Vector PDF"
+              >
+                <Download className="w-3.5 h-3.5" /> Download PDF
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadDocLatex(
+                    buildPurchaseOrderDoc(viewingOrder, {
+                      orgName: org?.legal_name ?? org?.name ?? "Your Company",
+                      orgLogoUrl: org?.logo_url ?? null,
+                      orgTaxNumber: org?.tax_number ?? null,
+                      orgStrn: org?.strn ?? null,
+                      currencyCode: org?.base_currency_code ?? "PKR",
+                    })
+                  )
+                }
+                className="px-3 py-1.5 rounded-xl bg-bg-surface border border-border-default text-xs font-medium text-text-secondary hover:text-text-primary inline-flex items-center gap-1.5 transition-colors"
+                title="Download LaTeX (.tex) source"
+              >
+                <FileCode2 className="w-3.5 h-3.5" /> .tex
+              </button>
+              <Link
+                href={
+                  viewingOrder.record_type === "BILL"
+                    ? `/purchases/bills/${viewingOrder.id}`
+                    : `/purchases/orders/${viewingOrder.id}`
+                }
+                className="px-3.5 py-1.5 rounded-xl bg-bg-surface border border-border-default text-xs font-medium text-text-primary hover:border-ai-300 inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" /> Print / Open Document
+              </Link>
               <button
                 type="button"
                 onClick={() => setViewingOrder(null)}

@@ -4283,8 +4283,12 @@ async def _revenue_ledger_review_gate(
         )
 
         general = await rls.find_general_revenue(organization_id)
+        rev_parent = await rls.find_parent_revenue(
+            organization_id, item_description=label or item
+        )
 
-        parent_name = (general or {}).get("name") or rls.REVENUE_PARENT_NAME
+        parent_name = (rev_parent or general or {}).get("name") or rls.REVENUE_PARENT_NAME
+        fallback_leaf_name = (general or rev_parent or {}).get("name") or parent_name
 
         proposed = rls.suggest_ledger_name(label) if label else "a new ledger"
 
@@ -4314,7 +4318,7 @@ async def _revenue_ledger_review_gate(
 
                 f"Create '{proposed}' under {parent_name}",
 
-                f"Use the existing '{parent_name}' account",
+                f"Use the existing '{fallback_leaf_name}' account",
 
             ],
 
@@ -9722,6 +9726,15 @@ async def execute(
                         classification.requires_clarification = _nature_res.requires_clarification
                         classification.source = _nature_res.decision_source
                         execution_plan.extracted_entities["transaction_nature"] = _nature_res.nature
+                        if (
+                            execution_plan.transaction_nature_source != "USER_ANSWER"
+                            or (
+                                execution_plan.intent in ("create_invoice", "record_cash_sale", "record_credit_sale", "create_quotation")
+                                and execution_plan.transaction_nature == "FIXED_ASSET"
+                            )
+                        ):
+                            execution_plan.transaction_nature = _nature_res.nature
+                            execution_plan.transaction_nature_source = _nature_res.decision_source or "ACCOUNTING_REASONING"
                         if _nature_res.nature == "FIXED_ASSET":
                             execution_plan.extracted_entities["capitalization_threshold_met"] = _nature_res.is_capitalized
                             if (
@@ -15692,11 +15705,15 @@ async def execute(
 
         # honestly, next to the Dated badge.
 
+        _resolved_nature = (
+            execution_plan.extracted_entities.get("transaction_nature")
+            or execution_plan.transaction_nature
+        )
         nature_data: Dict[str, Any] = (
 
             {
 
-                "transaction_nature": execution_plan.transaction_nature,
+                "transaction_nature": _resolved_nature,
 
                 "transaction_nature_source": (
 
@@ -15706,7 +15723,7 @@ async def execute(
 
             }
 
-            if execution_plan.transaction_nature
+            if _resolved_nature
 
             else {}
 

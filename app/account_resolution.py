@@ -1137,6 +1137,8 @@ EXPENSE_PARENT_HEADS: Tuple[str, ...] = (
     "Other Expenses",
 )
 REVENUE_PARENT_HEADS: Tuple[str, ...] = (
+    "Product Sales",
+    "Revenue from Services",
     "Operating Revenue",
     "Other Income",
 )

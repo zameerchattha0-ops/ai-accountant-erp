@@ -1495,17 +1495,18 @@ async def _create_account(organization_id: uuid.UUID, **kw) -> ToolResult:
     # last line of defence.
 
     requested_code = str(kw.get("code") or "").strip()
+    _auto_code = not requested_code or requested_code.upper() == "AUTO"
 
     requested_name = str(kw.get("name") or "").strip()
 
     _child_type = str(kw.get("account_type") or "").strip().upper()
 
-    if not requested_code or requested_code.upper() == "AUTO":
+    if _auto_code:
         _DEFAULT_STARTING_CODES = {
             "ASSET": "1500",
             "LIABILITY": "2100",
             "EQUITY": "3100",
-            "REVENUE": "4100",
+            "REVENUE": "4000",
             "EXPENSE": "6100",
         }
         requested_code = _DEFAULT_STARTING_CODES.get(_child_type, "6100")
@@ -1757,12 +1758,22 @@ async def _create_account(organization_id: uuid.UUID, **kw) -> ToolResult:
 
 
     try:
+        resolved_parent_code: Optional[str] = None
+        if _auto_code and kw.get("parent_account_id"):
+            _p_row = await account_repo.get_account(
+                organization_id, account_id=uuid.UUID(str(kw["parent_account_id"]))
+            )
+            if isinstance(_p_row, dict) and _p_row.get("code"):
+                resolved_parent_code = str(_p_row["code"]).strip()
 
-        resolved_code = await account_repo.next_available_code(
-
-            organization_id, requested_code
-
-        )
+        if resolved_parent_code:
+            resolved_code = await account_repo.next_hierarchical_child_code(
+                organization_id, resolved_parent_code, width=3
+            )
+        else:
+            resolved_code = await account_repo.next_available_code(
+                organization_id, requested_code
+            )
 
     except Exception as exc:  # noqa: BLE001 — surfaced to the agent
 
