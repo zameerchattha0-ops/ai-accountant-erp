@@ -1224,6 +1224,55 @@ async def test_direct_po_sets_ordered_status_and_invoice_card_hides_useful_life(
     assert not any("Pending Settlement Method" in ln.account_name for ln in draft.voucher_preview)
 
 
+@pytest.mark.asyncio
+async def test_party_control_prefers_canonical_code_and_invoice_avoids_stream_hijack():
+    """control_account selects 1100/2010 over duplicates, living_draft shows party before type and 2010 AP, and invoice avoids 4001 stream."""
+    from app.services import party_ledger_service
+    from app.living_draft import build_living_draft
+    from app import accounting_engine as engine
+
+    org_id = uuid.uuid4()
+    ar_1100 = {"id": str(uuid.uuid4()), "code": "1100", "name": "Accounts Receivable", "account_type": "ASSET", "parent_account_id": None}
+    ar_1101 = {"id": str(uuid.uuid4()), "code": "1101", "name": "Accounts Receivable", "account_type": "ASSET", "parent_account_id": None}
+    ap_2010 = {"id": str(uuid.uuid4()), "code": "2010", "name": "Accounts Payable", "account_type": "LIABILITY", "parent_account_id": None}
+    ap_2011 = {"id": str(uuid.uuid4()), "code": "2011", "name": "Accounts Payable", "account_type": "LIABILITY", "parent_account_id": None}
+
+    with patch("app.repositories.account_repository.get_chart_of_accounts", new=AsyncMock(side_effect=[
+        [ar_1101, ar_1100],
+        [ap_2011, ap_2010],
+    ])):
+        picked_ar = await party_ledger_service.control_account(org_id, kind=party_ledger_service.RECEIVABLE)
+        picked_ap = await party_ledger_service.control_account(org_id, kind=party_ledger_service.PAYABLE)
+    assert picked_ar["code"] == "1100"
+    assert picked_ap["code"] == "2010"
+
+    inv_draft = build_living_draft(
+        intent="create_invoice",
+        entities={"customer_name": "Apex Hardware", "amount": 30000.0, "transaction_nature": "GOODS", "item_description": "Network Switch"},
+        missing_fields=[],
+    )
+    assert any("1100 - Apex Hardware (Accounts Receivable)" == ln.account_name for ln in inv_draft.voucher_preview)
+    assert any("Accounts Receivable" in p for p in inv_draft.pending_requirements)
+
+    bill_draft = build_living_draft(
+        intent="create_purchase_bill",
+        entities={"supplier_name": "Tech Depot", "amount": 30000.0, "transaction_nature": "INVENTORY", "item_description": "Switch"},
+        missing_fields=[],
+    )
+    assert any("2010 - Tech Depot (Accounts Payable)" == ln.account_name for ln in bill_draft.voucher_preview)
+
+    # _resolve_default_account("REVENUE") prefers General Revenue over 4001 chairs Sales
+    rev_accounts = [
+        {"id": str(uuid.uuid4()), "code": "4001", "name": "chairs Sales", "account_type": "REVENUE", "is_active": True},
+        {"id": str(uuid.uuid4()), "code": "4009", "name": "General Sales Revenue", "account_type": "REVENUE", "is_active": True},
+    ]
+    with patch("app.repositories.account_repository.get_chart_of_accounts", new=AsyncMock(return_value=rev_accounts)), \
+         patch("app.accounting_engine._grouping_account_ids", new=AsyncMock(return_value=set())):
+        picked_rev = await engine._resolve_default_account(org_id, "REVENUE")
+    assert picked_rev["code"] == "4009"
+
+
+
 
 
 

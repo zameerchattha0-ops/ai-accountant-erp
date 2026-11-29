@@ -315,6 +315,8 @@ def _determine_document_type(intent: str, nature: Optional[str], channel: Option
             return "Bank Payment Voucher (Purchase)"
         elif channel == "credit":
             return "Vendor Bill (Credit Purchase)"
+        if "bill" in intent_low:
+            return "Vendor Purchase Bill"
         return "Purchase Voucher"
 
     if any(w in intent_low for w in ("sale", "invoice")):
@@ -362,11 +364,23 @@ def _generate_voucher_preview(
         settlement_account = f"1010 - {bank_name or 'Bank Account'} (Current)"
     elif channel == "credit" or (not channel and ("invoice" in document_type.lower() or "credit sale" in document_type.lower())):
         if "sale" in document_type.lower() or "invoice" in document_type.lower():
-            settlement_account = f"1100 - Accounts Receivable ({c_name or 'Customer'})"
+            settlement_account = (
+                f"1100 - {c_name} (Accounts Receivable)"
+                if c_name
+                else "1100 - Accounts Receivable"
+            )
         else:
-            settlement_account = f"2000 - Accounts Payable ({c_name or 'Supplier'})"
+            settlement_account = (
+                f"2010 - {c_name} (Accounts Payable)"
+                if c_name
+                else "2010 - Accounts Payable"
+            )
     elif not channel and ("purchase bill" in document_type.lower() or "credit purchase" in document_type.lower()):
-        settlement_account = f"2000 - Accounts Payable ({c_name or 'Supplier'})"
+        settlement_account = (
+            f"2010 - {c_name} (Accounts Payable)"
+            if c_name
+            else "2010 - Accounts Payable"
+        )
     else:
         settlement_account = "[Pending Settlement Method]"
 
@@ -825,7 +839,12 @@ def build_living_draft(
     # 3. Pending requirements
     pending_requirements: List[str] = []
     if not channel and not _is_non_posting_order:
-        pending_requirements.append("Payment settlement method (Cash, Bank Transfer, or On Credit / Accounts Payable)")
+        credit_head = (
+            "Accounts Receivable"
+            if any(w in (intent or "").lower() for w in ("sale", "invoice", "receipt", "quotation"))
+            else "Accounts Payable"
+        )
+        pending_requirements.append(f"Payment settlement method (Cash, Bank Transfer, or On Credit / {credit_head})")
     if not counterparty or not counterparty.name:
         if "sale" in (intent or "").lower() or "invoice" in (intent or "").lower():
             pending_requirements.append("Customer / Client identity")

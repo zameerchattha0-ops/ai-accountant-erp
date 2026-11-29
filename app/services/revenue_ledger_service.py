@@ -47,10 +47,15 @@ _GENERIC_ITEMS = frozenset({
 # General, non-stream revenue accounts, most specific first.  An EXACT
 # (case-insensitive) name match on one of these is unambiguous and safe.
 _GENERAL_REVENUE_NAMES = (
+    "sales & services revenue",
+    "sales and services revenue",
+    "general sales & services revenue",
+    "general sales revenue",
     "operating revenue",
     "sales revenue",
     "service revenue",
     "services revenue",
+    "general revenue",
     "revenue",
 )
 
@@ -162,6 +167,69 @@ async def find_general_revenue(
     for name in _GENERAL_REVENUE_NAMES:
         if name in by_name:
             return by_name[name]
+    return None
+
+
+async def resolve_postable_general_revenue(
+    organization_id: uuid.UUID,
+    *,
+    preferred_account: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return a postable (non-grouping) general revenue account, never a product-specific stream.
+
+    When the root ``4000 Revenue`` heading has child stream ledgers (e.g. ``4001 chairs Sales``),
+    Postgres grouping rules forbid posting directly to ``4000``. Falling back to ``accounts[0]``
+    would mis-post unrelated sales to ``4001 chairs Sales``. Instead we look for a non-grouping
+    general revenue leaf ledger and create/reuse ``General Sales Revenue`` under ``4000`` if needed.
+    """
+    rows = await list_revenue_accounts(organization_id)
+    try:
+        group_ids = await a_repo.get_grouping_account_ids(organization_id) or set()
+    except Exception:
+        group_ids = set()
+
+    if (
+        preferred_account
+        and preferred_account.get("id")
+        and str(preferred_account["id"]) not in group_ids
+        and preferred_account.get("is_active", True) is not False
+    ):
+        return preferred_account
+
+    postable = [
+        r for r in rows
+        if r.get("is_active", True) is not False and str(r.get("id") or "") not in group_ids
+    ]
+    by_name = {_norm(r.get("name")): r for r in postable}
+    for name in _GENERAL_REVENUE_NAMES:
+        if name in by_name:
+            return by_name[name]
+
+    # Only if the org has a general parent heading (like "4000 Revenue") that became a grouping
+    # heading due to stream sub-accounts, create/reuse a clean "General Sales Revenue" leaf under it.
+    general_parent = preferred_account or await find_general_revenue(organization_id)
+    if general_parent and general_parent.get("id") and str(general_parent["id"]) in group_ids:
+        leaf_name = "General Sales Revenue"
+        for r in rows:
+            if _norm(r.get("name")) == _norm(leaf_name) and str(r.get("id") or "") not in group_ids:
+                return r
+        code = await _next_child_code(organization_id, general_parent)
+        try:
+            created = await a_repo.create_account(
+                organization_id=organization_id,
+                code=code,
+                name=leaf_name,
+                account_type="REVENUE",
+                normal_balance="CREDIT",
+                parent_account_id=uuid.UUID(str(general_parent["id"])),
+                description="General sales & services revenue leaf account under Revenue heading.",
+            )
+            if created:
+                log.info("revenue_ledger.general_leaf_created", code=code, name=leaf_name)
+                return created
+        except Exception as exc:
+            log.warning("revenue_ledger.general_leaf_create_failed", error=str(exc)[:160])
+
     return None
 
 

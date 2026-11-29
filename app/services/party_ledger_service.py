@@ -121,16 +121,24 @@ async def control_account(
     """
     rules = _rules(kind)
     rows = await _accounts(organization_id, account_type=rules["account_type"])
+    explicit_code = rules["explicit_code"]
+    sorted_rows = sorted(
+        rows,
+        key=lambda r: (
+            0 if str(r.get("code") or "").strip() == explicit_code else 1,
+            str(r.get("code") or ""),
+        ),
+    )
     for wanted in rules["control_names"]:
-        for row in rows:
+        for row in sorted_rows:
             if _norm(row.get("name")) == wanted and not row.get("parent_account_id"):
                 return row
     for wanted in rules["control_names"]:
-        for row in rows:
+        for row in sorted_rows:
             if _norm(row.get("name")) == wanted:
                 return row
     return await a_repo.get_account_by_code(
-        organization_id, code=rules["explicit_code"]
+        organization_id, code=explicit_code
     )
 
 

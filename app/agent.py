@@ -663,6 +663,9 @@ async def _party_resolution_question(
 
     ]
 
+    role_title = "Customer" if kind == "customer" else "Supplier"
+    control_head = "Receivable sub-ledger under Accounts Receivable" if kind == "customer" else "Payable sub-ledger under Accounts Payable"
+
     if similar:
 
         return {
@@ -673,7 +676,7 @@ async def _party_resolution_question(
 
                 "Which one is the real party for this transaction? "
 
-                "(Or create a new party ledger instead.)"
+                f"(Or create '{name}' as a new {role_title} with its own {control_head}.)"
 
             ),
 
@@ -687,9 +690,9 @@ async def _party_resolution_question(
 
         "question": (
 
-            f"Party check: no {kind} named '{name}' exists yet. "
+            f"Party check: no {kind} named '{name}' exists yet in {role_title}s. "
 
-            f"Create '{name}' as a new {kind} ledger?"
+            f"Create '{name}' as a new {role_title} (with a dedicated {control_head})?"
 
         ),
 
@@ -2302,7 +2305,7 @@ def _invoice_fast_path_call(
 
     }
 
-    for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode"):
+    for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode", "revenue_account_id"):
         if entities.get(_tk) is not None:
             params[_tk] = entities[_tk]
 
@@ -4228,6 +4231,14 @@ async def _revenue_ledger_review_gate(
         )
 
         if account is not None:
+            try:
+                resolved_leaf = await rls.resolve_postable_general_revenue(
+                    organization_id, preferred_account=account
+                )
+                if resolved_leaf and resolved_leaf.get("id"):
+                    account = resolved_leaf
+            except Exception:
+                pass
 
             entities["revenue_account_id"] = str(account["id"])
 
@@ -17178,7 +17189,7 @@ async def resume_with_clarification(
                         "description": str(desc).strip(),
                         "items": inv_items,
                     }
-                    for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode"):
+                    for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode", "revenue_account_id"):
                         if merged_entities.get(_tk) is not None:
                             inv_args[_tk] = merged_entities[_tk]
                     single_hop_call = ToolCall(tool_name="create_invoice", arguments=inv_args)

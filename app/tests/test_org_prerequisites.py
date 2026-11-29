@@ -343,3 +343,73 @@ async def test_ensure_org_prerequisites_degrades_gracefully_when_db_blocked():
 
     assert safe["organization_id"] == org_id
     assert safe["status"] == "degraded"
+
+
+@pytest.mark.asyncio
+async def test_ensure_org_prerequisites_does_not_duplicate_parent_ar_or_ap():
+    """Once 1100 AR and 2010 AP hold child party sub-ledgers, prerequisites must reuse them and never mint 1101/2011."""
+    org_id = str(uuid.uuid4())
+    fy_id = str(uuid.uuid4())
+    ar_root_id = str(uuid.uuid4())
+    ap_root_id = str(uuid.uuid4())
+
+    client = FakeSupabaseClient(
+        {
+            "accounts": [
+                {
+                    "id": ar_root_id,
+                    "organization_id": org_id,
+                    "code": "1100",
+                    "name": "Accounts Receivable",
+                    "account_type": "ASSET",
+                    "normal_balance": "DEBIT",
+                    "parent_account_id": None,
+                    "is_active": True,
+                },
+                {
+                    "id": str(uuid.uuid4()),
+                    "organization_id": org_id,
+                    "code": "1100-0001",
+                    "name": "Vertex Digital",
+                    "account_type": "ASSET",
+                    "normal_balance": "DEBIT",
+                    "parent_account_id": ar_root_id,
+                    "is_active": True,
+                },
+                {
+                    "id": ap_root_id,
+                    "organization_id": org_id,
+                    "code": "2010",
+                    "name": "Accounts Payable",
+                    "account_type": "LIABILITY",
+                    "normal_balance": "CREDIT",
+                    "parent_account_id": None,
+                    "is_active": True,
+                },
+                {
+                    "id": str(uuid.uuid4()),
+                    "organization_id": org_id,
+                    "code": "2010-0001",
+                    "name": "Apex Hardware",
+                    "account_type": "LIABILITY",
+                    "normal_balance": "CREDIT",
+                    "parent_account_id": ap_root_id,
+                    "is_active": True,
+                },
+            ],
+            "financial_years": [{"id": fy_id, "organization_id": org_id, "name": "FY 2026", "status": "OPEN", "is_current": True}],
+            "accounting_periods": [{"id": str(uuid.uuid4()), "organization_id": org_id, "financial_year_id": fy_id, "status": "OPEN"}],
+        }
+    )
+
+    res = await ensure_org_prerequisites(org_id, client=client)
+
+    assert "accounts_receivable" in res["already_present"]
+    assert "accounts_payable" in res["already_present"]
+    assert "accounts_receivable" not in res["provisioned"]
+    assert "accounts_payable" not in res["provisioned"]
+    ar_roots = [a for a in client.store["accounts"] if a.get("name") == "Accounts Receivable"]
+    ap_roots = [a for a in client.store["accounts"] if a.get("name") == "Accounts Payable"]
+    assert len(ar_roots) == 1
+    assert len(ap_roots) == 1
+

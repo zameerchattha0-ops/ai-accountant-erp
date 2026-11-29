@@ -685,6 +685,7 @@ class CreateInvoiceArgs(BaseModel):
     tax_pricing_mode: Optional[str] = Field(None, description="Sales tax pricing mode: exclusive, inclusive, or exempt")
     tax_rate_percent: Optional[float] = Field(None, description="Sales tax rate percentage (e.g. 18.0)")
     tax_amount: Optional[float] = Field(None, description="Explicit sales tax amount")
+    revenue_account_id: Optional[str] = Field(None, description="Optional target REVENUE ledger UUID")
 
 
 class GetInvoiceArgs(BaseModel):
@@ -3067,6 +3068,7 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
     tax_pricing_mode = kw.pop("tax_pricing_mode", None)
     tax_rate_percent = kw.pop("tax_rate_percent", None)
     tax_amount = kw.pop("tax_amount", None)
+    rev_account_hint = _safe_account_hint(kw.pop("revenue_account_id", None))
 
     valid_inv_keys = {
         "customer_id", "invoice_date", "due_date", "currency_code",
@@ -3076,6 +3078,8 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
     }
     service_kw = {k: v for k, v in kw.items() if k in valid_inv_keys}
     data = await invoice_service.create_invoice(organization_id=organization_id, **service_kw)
+    if rev_account_hint is not None:
+        data["revenue_account_id"] = str(rev_account_hint)
     if tax_pricing_mode is not None:
         data["tax_pricing_mode"] = tax_pricing_mode
     if tax_rate_percent is not None:
@@ -3120,6 +3124,8 @@ async def _create_invoice(organization_id: uuid.UUID, **kw) -> ToolResult:
             customer_id=kw.get("customer_id"),
 
             project_id=kw.get("project_id"),
+
+            account_hint_id=rev_account_hint,
 
         )
 

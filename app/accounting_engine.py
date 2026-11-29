@@ -980,6 +980,25 @@ async def _resolve_default_account(
             hint="post with an explicit account hint instead",
         )
         return None
+    if account_type == "REVENUE":
+        general_rev_names = (
+            "sales & services revenue",
+            "sales and services revenue",
+            "general sales & services revenue",
+            "general sales revenue",
+            "operating revenue",
+            "sales revenue",
+            "general revenue",
+            "revenue",
+        )
+        for wanted in general_rev_names:
+            for acc in accounts:
+                if (acc.get("name") or "").strip().lower() == wanted:
+                    return acc
+        for acc in accounts:
+            low_n = (acc.get("name") or "").strip().lower()
+            if any(k in low_n for k in ("general", "operating revenue", "sales & services", "other revenue")):
+                return acc
     if accounts:
         return accounts[0]
     if fallback_type:
@@ -1696,6 +1715,72 @@ async def prepare_cogs_for_items(
     return result
 
 
+async def _resolve_invoice_revenue_account(
+    organization_id: uuid.UUID,
+    *,
+    hint_account: Optional[Dict[str, Any]],
+    document: Dict[str, Any],
+    description: str,
+) -> Optional[Dict[str, Any]]:
+    """Resolve a postable (non-grouping) REVENUE account for an invoice or credit note.
+
+    Order:
+    1. Validated explicit account hint / document ``revenue_account_id`` (if leaf).
+    2. Dedicated item-stream ledger (e.g. ``Chairs Sales`` for chairs).
+    3. Postable general revenue leaf (auto-provisioning ``General Sales Revenue`` under
+       the Revenue grouping heading if all existing general headings hold child streams,
+       never mis-posting unrelated items to an arbitrary stream like ``4001 chairs Sales``).
+    4. Default resolver fallback for minimal/test charts.
+    """
+    group_ids = await _grouping_account_ids(organization_id)
+    if (
+        hint_account
+        and hint_account.get("account_type") == "REVENUE"
+        and str(hint_account.get("id") or "") not in group_ids
+    ):
+        return hint_account
+
+    doc_rev_id = document.get("revenue_account_id")
+    if doc_rev_id:
+        try:
+            doc_rev = await a_repo.get_account(
+                organization_id, account_id=uuid.UUID(str(doc_rev_id))
+            )
+            if (
+                doc_rev
+                and doc_rev.get("account_type") == "REVENUE"
+                and doc_rev.get("is_active", True)
+                and str(doc_rev.get("id") or "") not in group_ids
+            ):
+                return doc_rev
+        except Exception:
+            pass
+
+    try:
+        from app.services import revenue_ledger_service as rls
+
+        inv_items = document.get("items") or []
+        first_desc = (
+            str((inv_items[0] or {}).get("description") or "")
+            if inv_items and isinstance(inv_items[0], dict)
+            else description
+        )
+        stream_lbl = rls.stream_label(first_desc)
+        if stream_lbl:
+            stream_acc = await rls.find_stream_ledger(organization_id, stream_lbl)
+            if stream_acc and str(stream_acc.get("id") or "") not in group_ids:
+                return stream_acc
+        general_leaf = await rls.resolve_postable_general_revenue(organization_id)
+        if general_leaf:
+            return general_leaf
+    except Exception:
+        pass
+
+    return await _resolve_default_account(
+        organization_id, "REVENUE", fallback_type="INCOME",
+    )
+
+
 async def auto_journal(
     *,
     organization_id: uuid.UUID,
@@ -1777,8 +1862,11 @@ async def auto_journal(
                 receivable = await _resolve_default_account(
                     organization_id, "ASSET", fallback_type="CURRENT_ASSET",
                 )
-            revenue = await _resolve_default_account(
-                organization_id, "REVENUE", fallback_type="INCOME",
+            revenue = await _resolve_invoice_revenue_account(
+                organization_id,
+                hint_account=hint_account,
+                document=document,
+                description=description,
             )
             if not receivable or not revenue:
                 return {"journal_warning": "Cannot resolve Receivable or Revenue accounts"}
@@ -1956,8 +2044,11 @@ async def auto_journal(
                 receivable = await _resolve_default_account(
                     organization_id, "ASSET", fallback_type="CURRENT_ASSET",
                 )
-            revenue = await _resolve_default_account(
-                organization_id, "REVENUE", fallback_type="INCOME",
+            revenue = await _resolve_invoice_revenue_account(
+                organization_id,
+                hint_account=hint_account,
+                document=document,
+                description=description,
             )
             if not receivable or not revenue:
                 return {"journal_warning": "Cannot resolve Receivable or Revenue accounts"}

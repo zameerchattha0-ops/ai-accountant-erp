@@ -157,29 +157,42 @@ def _find_matching_account(
     preferred_code: str,
     default_name: str,
     keywords: Sequence[str],
+    allow_parent_control: bool = False,
 ) -> Optional[Dict[str, Any]]:
-    """Find an active, postable (non-grouping) account matching code/name/keywords."""
+    """Find an active account matching code/name/keywords.
+
+    For control accounts that own party sub-ledgers (1100 AR, 2010 AP),
+    existing root control headings MUST still match even after child party
+    sub-ledgers exist — otherwise every sale/bill spawns duplicate 1101/2011 roots.
+    """
     parent_ids = {
         str(a["parent_account_id"])
         for a in accounts
         if a.get("parent_account_id") and a.get("is_active", True)
     }
-    postable = [
+    candidates = [
         a for a in accounts
         if a.get("is_active", True)
-        and str(a.get("id") or "") not in parent_ids
+        and (allow_parent_control or str(a.get("id") or "") not in parent_ids)
         and str(a.get("account_type") or "").upper() == account_type.upper()
     ]
+    candidates.sort(
+        key=lambda r: (
+            0 if str(r.get("code") or "").strip() == preferred_code else 1,
+            0 if not r.get("parent_account_id") else 1,
+            str(r.get("code") or ""),
+        )
+    )
     default_lower = default_name.strip().lower()
-    for row in postable:
+    for row in candidates:
         if str(row.get("name") or "").strip().lower() == default_lower:
             return row
-    for row in postable:
+    for row in candidates:
         if str(row.get("code") or "").strip() == preferred_code:
             return row
     for kw in keywords:
         kw_low = kw.lower()
-        for row in postable:
+        for row in candidates:
             if kw_low in str(row.get("name") or "").strip().lower():
                 return row
     return None
@@ -212,12 +225,14 @@ async def _ensure_ledger_via_client(
     keywords: Sequence[str],
     description: str,
 ) -> Tuple[Optional[Dict[str, Any]], bool]:
+    allow_ctrl = preferred_code in ("1100", "2010", "1090")
     existing = _find_matching_account(
         coa_rows,
         account_type=account_type,
         preferred_code=preferred_code,
         default_name=default_name,
         keywords=keywords,
+        allow_parent_control=allow_ctrl,
     )
     if existing is not None:
         return existing, False
@@ -254,6 +269,7 @@ async def _ensure_ledger_via_repo(
     keywords: Sequence[str],
     description: str,
 ) -> Tuple[Optional[Dict[str, Any]], bool]:
+    allow_ctrl = key in ("accounts_receivable", "accounts_payable", "clearing_suspense")
     if coa_rows is not None:
         existing = _find_matching_account(
             coa_rows,
@@ -261,6 +277,7 @@ async def _ensure_ledger_via_repo(
             preferred_code=preferred_code,
             default_name=default_name,
             keywords=keywords,
+            allow_parent_control=allow_ctrl,
         )
         if existing is not None:
             return existing, False
@@ -289,6 +306,7 @@ async def _ensure_ledger_via_repo(
                 preferred_code=preferred_code,
                 default_name=default_name,
                 keywords=keywords,
+                allow_parent_control=allow_ctrl,
             )
             if matched is not None:
                 return matched, False
