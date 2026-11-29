@@ -196,8 +196,10 @@ export default function DashboardPage() {
      ("Good evening" — visitor timezone), which React reports as error #418
      (hydration failed: text content did not match). The greeting is therefore
      localised AFTER mount, exactly like the rotating placeholder above. */
+  const [mounted, setMounted] = useState(false);
   const [greeting, setGreeting] = useState("Welcome back");
   useEffect(() => {
+    setMounted(true);
     const hour = new Date().getHours();
     setGreeting(hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening");
   }, []);
@@ -207,7 +209,7 @@ export default function DashboardPage() {
       {/* Greeting */}
       <div>
         <h1 className="text-xl lg:text-2xl font-semibold text-text-primary">
-          {greeting}{org ? `, ${org.name}` : ""}
+          {greeting}{mounted && org ? `, ${org.name}` : ""}
         </h1>
         <p className="text-sm text-text-secondary mt-0.5">
           Here&apos;s what&apos;s happening in your business today.

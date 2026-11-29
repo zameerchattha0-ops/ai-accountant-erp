@@ -1901,7 +1901,24 @@ def plan(
 
             entities.setdefault("date_to", rng[1])
 
+    if intent == "create_purchase_order" and not (entities.get("supplier_name") or entities.get("party")):
+        m_po_supp = re.search(
+            r"\b(?:rfq|purchase\s*order|vendor\s*order|\bpo\b)\s+(?:to|for|from)\s+([A-Za-z0-9&\.\-\s]{2,50}?)(?=\s+(?:for|of|with|at|on|dated|in)\b|[,.]|$)",
+            msg,
+            re.IGNORECASE,
+        )
+        if m_po_supp and m_po_supp.group(1).strip():
+            entities["supplier_name"] = m_po_supp.group(1).strip()
+
     item = _extract_item(msg)
+    if not item and intent == "create_purchase_order":
+        m_po_item = re.search(
+            r"\bfor\s+(\d+(?:\.\d+)?\s+[A-Za-z0-9&\.\-\s]{2,60}?)(?=\s+(?:at|@|worth|with|plus)\b|[,.]|$)",
+            msg,
+            re.IGNORECASE,
+        )
+        if m_po_item and m_po_item.group(1).strip():
+            item = m_po_item.group(1).strip()
     if item:
         party_name_val = entities.get("party") or entities.get("supplier_name") or entities.get("customer_name")
         if party_name_val:
@@ -1915,6 +1932,14 @@ def plan(
     if intent == "create_purchase_order":
         if entities.get("party") and not entities.get("supplier_name"):
             entities["supplier_name"] = str(entities["party"]).strip()
+        if not entities.get("order_status"):
+            has_rfq_word = bool(re.search(r"\b(?:rfq|request\s+for\s+quotation|quotation|quote)\b", msg, re.IGNORECASE))
+            explicit_ordered = bool(re.search(r"\b(?:ordered\s+status|direct\s+po|in\s+ordered)\b", msg, re.IGNORECASE))
+            has_po_word = bool(re.search(r"\b(?:purchase\s*order|direct\s*po|\bpo\b)\b", msg, re.IGNORECASE))
+            if has_rfq_word and not explicit_ordered:
+                entities["order_status"] = "RFQ"
+            elif has_po_word or explicit_ordered:
+                entities["order_status"] = "ORDERED"
 
     if item:
 

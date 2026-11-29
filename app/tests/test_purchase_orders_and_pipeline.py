@@ -1155,6 +1155,58 @@ async def test_plural_sale_item_links_catalogue_and_skips_false_catalog_prompt()
     assert unmatched == []
 
 
+@pytest.mark.asyncio
+async def test_direct_po_sets_ordered_status_and_invoice_card_hides_useful_life():
+    """Direct PO prompts plan status='ORDERED' (not RFQ), and non-asset invoice drafts never show Useful Life or Pending Settlement."""
+    from app.planner import plan
+    from app.agent import _deterministic_mutation_calls
+    from app.conversational_manager import build_intent_progression
+    from app.living_draft import build_living_draft
+
+    org_id = uuid.uuid4()
+    po_plan = plan("Create a purchase order PO for Apex Hardware for 3 Cisco Switches at 20000 each")
+    assert po_plan.intent == "create_purchase_order"
+    assert po_plan.extracted_entities.get("order_status") == "ORDERED"
+    po_calls = await _deterministic_mutation_calls(organization_id=org_id, execution_plan=po_plan, classification=None)
+    assert po_calls and po_calls[0].tool_name == "create_purchase_order"
+    assert po_calls[0].arguments["status"] == "ORDERED"
+
+    rfq_plan = plan("Create an RFQ to Quantum Tech Supplies for 4 SSD Drives at 12000 each with 18% GST")
+    assert rfq_plan.extracted_entities.get("order_status") == "RFQ"
+    rfq_calls = await _deterministic_mutation_calls(organization_id=org_id, execution_plan=rfq_plan, classification=None)
+    assert rfq_calls and rfq_calls[0].arguments["status"] == "RFQ"
+
+    # Non-asset invoice must not display Useful Life even if useful_life_years lingered in entities
+    inv_prog = build_intent_progression(
+        intent="create_invoice",
+        entities={
+            "customer_name": "Vertex Digital",
+            "amount": 36000.0,
+            "transaction_nature": "GOODS",
+            "useful_life_years": 5,
+            "depreciation_method": "STRAIGHT_LINE",
+        },
+        missing_fields=[],
+        status="completed",
+    )
+    assert all(f.get("label") != "Useful Life" for f in inv_prog.get("verified_facts", []))
+
+    draft = build_living_draft(
+        intent="create_invoice",
+        entities={
+            "customer_name": "Vertex Digital",
+            "amount": 36000.0,
+            "transaction_nature": "GOODS",
+            "item_description": "SSD Drives",
+            "quantity": 2,
+        },
+        missing_fields=[],
+        session_phase="EXECUTED",
+    )
+    assert not any("Pending Settlement Method" in ln.account_name for ln in draft.voucher_preview)
+
+
+
 
 
 

@@ -360,11 +360,13 @@ def _generate_voucher_preview(
         settlement_account = "1000 - Cash on Hand"
     elif channel in ("bank_transfer", "cheque", "bank"):
         settlement_account = f"1010 - {bank_name or 'Bank Account'} (Current)"
-    elif channel == "credit":
+    elif channel == "credit" or (not channel and ("invoice" in document_type.lower() or "credit sale" in document_type.lower())):
         if "sale" in document_type.lower() or "invoice" in document_type.lower():
             settlement_account = f"1100 - Accounts Receivable ({c_name or 'Customer'})"
         else:
             settlement_account = f"2000 - Accounts Payable ({c_name or 'Supplier'})"
+    elif not channel and ("purchase bill" in document_type.lower() or "credit purchase" in document_type.lower()):
+        settlement_account = f"2000 - Accounts Payable ({c_name or 'Supplier'})"
     else:
         settlement_account = "[Pending Settlement Method]"
 

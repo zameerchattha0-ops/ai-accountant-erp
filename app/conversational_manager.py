@@ -975,8 +975,17 @@ def build_intent_progression(
         or any(f in missing for f in ("useful_life_years", "depreciation_method", "salvage_value", "policy"))
         or any(k in (active_question or "").lower() for k in ("useful life", "depreciation", "schedule"))
     )
+    is_asset_workflow = (
+        intent in (
+            "register_fixed_asset", "dispose_fixed_asset",
+            "record_asset_depreciation", "create_compound_journal",
+            "split_transaction", "compound_journal",
+        )
+        or "FIXED" in str(nature or "").upper()
+        or "CAPEX" in str(nature or "").upper()
+    )
     life = ents.get("useful_life_years") or ents.get("useful_life")
-    if life not in (None, "", "NONE") and not is_clarifying_life:
+    if is_asset_workflow and life not in (None, "", "NONE") and not is_clarifying_life:
         method = str(ents.get("depreciation_method") or "Straight-Line").replace("_", " ").title()
         facts.append({"label": "Useful Life", "value": f"{life} Years ({method})"})
 

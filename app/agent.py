@@ -11559,6 +11559,10 @@ async def execute(
             # security/validation/confirmation stack below.
 
             deterministic_calls = list(_reasoning_calls)
+            if execution_plan.extracted_entities.get("order_status") == "ORDERED":
+                for _tc in deterministic_calls:
+                    if _tc.tool_name == "create_purchase_order" and str(_tc.arguments.get("status") or "RFQ").upper() == "RFQ":
+                        _tc.arguments["status"] = "ORDERED"
 
             execution_plan.requires_confirmation = True
 
