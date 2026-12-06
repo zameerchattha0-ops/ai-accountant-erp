@@ -146,18 +146,49 @@ def _is_retryable_transport(exc: BaseException) -> bool:
     return isinstance(exc, httpx.TransportError)
 
 
+_PUBLIC_AI_VIEWS = frozenset({
+    "ai_execution_sessions",
+    "ai_execution_steps",
+    "ai_clarifications",
+    "ai_confirmations",
+    "ai_tools",
+    "ai_tool_calls",
+})
+_AI_SCHEMA_AVAILABLE: Optional[bool] = None
+
+
+def _is_ai_schema_unexposed(exc: BaseException) -> bool:
+    code = getattr(exc, "code", None)
+    return code == "PGRST106" or "Invalid schema: ai" in str(exc)
+
+
 def _table(table_name: str):
     """Shortcut to get a table query-builder from the service client.
 
-    Tables prefixed with ``ai_`` are routed to the ``ai`` schema (Control Plane).
-    All other tables use the default ``public`` schema.
+    Tables prefixed with ``ai_`` route to the ``ai`` schema when PostgREST
+    exposes it, falling back to exposed ``public.ai_*`` views when ``ai`` is
+    not in ``pgrst.db_schemas`` (PGRST106). All other tables use ``public``.
     """
     client = get_service_client()
     if table_name.startswith("ai_"):
-        # Strip the prefix and route to ai schema
+        if _AI_SCHEMA_AVAILABLE is False and table_name in _PUBLIC_AI_VIEWS:
+            return client.table(table_name)
         real_name = table_name[3:]  # "ai_tools" -> "tools"
         return client.schema("ai").table(real_name)
     return client.table(table_name)
+
+
+async def _run_query(table_name: str, build_query):
+    """Execute a table query, seamlessly falling back to ``public.ai_*`` views on PGRST106."""
+    global _AI_SCHEMA_AVAILABLE
+    try:
+        return await _execute(build_query(_table(table_name)))
+    except Exception as exc:
+        if table_name in _PUBLIC_AI_VIEWS and _is_ai_schema_unexposed(exc):
+            _AI_SCHEMA_AVAILABLE = False
+            log.info("database.ai_schema_unexposed_using_public_view", table=table_name)
+            return await _execute(build_query(get_service_client().table(table_name)))
+        raise
 
 
 async def _execute(query):
@@ -210,13 +241,13 @@ async def fetch_one(
     select: str = "*",
 ) -> Optional[Dict[str, Any]]:
     """Return a single row matching *filters*, or None."""
-    q = _table(table_name).select(select)
-    for col, val in filters.items():
-        if val is None:
-            q = q.is_(col, "null")
-        else:
-            q = q.eq(col, val)
-    rows = (await _execute(q.limit(1))).data
+    def _build(tbl):
+        q = tbl.select(select)
+        for col, val in filters.items():
+            q = q.is_(col, "null") if val is None else q.eq(col, val)
+        return q.limit(1)
+
+    rows = (await _run_query(table_name, _build)).data
     return rows[0] if rows else None
 
 
@@ -230,20 +261,16 @@ async def fetch_many(
     offset: int = 0,
 ) -> List[Dict[str, Any]]:
     """Return multiple rows matching *filters*."""
-    q = _table(table_name).select(select)
-    for col, val in filters.items():
-        if val is None:
-            q = q.is_(col, "null")
-        else:
-            q = q.eq(col, val)
-    if order:
-        # Callers pass PostgREST-style "column.direction" strings. supabase-py's
-        # .order() expects a bare column name and appends the direction itself;
-        # passing the full string produced "start_date.asc.asc" (PGRST100).
-        _col, _, _direction = order.partition(".")
-        q = q.order(_col, desc=(_direction == "desc"))
-    q = q.range(offset, offset + limit - 1)
-    return (await _execute(q)).data or []
+    def _build(tbl):
+        q = tbl.select(select)
+        for col, val in filters.items():
+            q = q.is_(col, "null") if val is None else q.eq(col, val)
+        if order:
+            _col, _, _direction = order.partition(".")
+            q = q.order(_col, desc=(_direction == "desc"))
+        return q.range(offset, offset + limit - 1)
+
+    return (await _run_query(table_name, _build)).data or []
 
 
 async def search_ilike(
@@ -257,12 +284,12 @@ async def search_ilike(
 ) -> List[Dict[str, Any]]:
     """Fuzzy search using ILIKE within an organisation scope."""
     return (
-        await _execute(
-            _table(table_name)
-            .select(select)
+        await _run_query(
+            table_name,
+            lambda tbl: tbl.select(select)
             .eq("organization_id", str(organization_id))
             .ilike(column, f"%{value}%")
-            .limit(limit)
+            .limit(limit),
         )
     ).data or []
 
@@ -271,7 +298,7 @@ async def search_ilike(
 
 async def insert_one(table_name: str, *, data: Dict[str, Any]) -> Dict[str, Any]:
     """Insert a single row and return it."""
-    rows = (await _execute(_table(table_name).insert(data))).data
+    rows = (await _run_query(table_name, lambda tbl: tbl.insert(data))).data
     if not rows:
         raise RuntimeError(f"Insert into {table_name} returned no rows")
     return rows[0]
@@ -281,7 +308,7 @@ async def insert_many(
     table_name: str, *, data: List[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """Insert multiple rows and return them."""
-    return (await _execute(_table(table_name).insert(data))).data or []
+    return (await _run_query(table_name, lambda tbl: tbl.insert(data))).data or []
 
 
 # ---- UPDATE helpers -------------------------------------------------------
@@ -301,10 +328,13 @@ async def update_one(
     as a second guard, so a foreign row id can never be updated even if a
     future caller forgets the org-scoped read that normally precedes this.
     """
-    q = _table(table_name).update(data).eq("id", str(row_id))
-    if organization_id is not None:
-        q = q.eq("organization_id", str(organization_id))
-    rows = (await _execute(q)).data
+    def _build(tbl):
+        q = tbl.update(data).eq("id", str(row_id))
+        if organization_id is not None:
+            q = q.eq("organization_id", str(organization_id))
+        return q
+
+    rows = (await _run_query(table_name, _build)).data
     return rows[0] if rows else None
 
 
@@ -321,10 +351,13 @@ async def delete_one(
     ``organization_id`` is an optional second guard for tenant-owned tables —
     see :func:`update_one`.
     """
-    q = _table(table_name).delete().eq("id", str(row_id))
-    if organization_id is not None:
-        q = q.eq("organization_id", str(organization_id))
-    result = await _execute(q)
+    def _build(tbl):
+        q = tbl.delete().eq("id", str(row_id))
+        if organization_id is not None:
+            q = q.eq("organization_id", str(organization_id))
+        return q
+
+    result = await _run_query(table_name, _build)
     return bool(result.data)
 
 
@@ -369,6 +402,26 @@ async def _get_control_plane_ids() -> Dict[str, Any]:
         log.warning("control_plane.fetch_agent_failed", error=str(exc))
         agent = None
     if not agent:
+        # If PostgREST ai schema isn't exposed (PGRST106), recover real active FK ids
+        # from existing public.ai_execution_sessions rows so FK inserts succeed.
+        try:
+            recent = await fetch_many(
+                "ai_execution_sessions",
+                filters={},
+                select="agent_id,instruction_version_id,model_configuration_id",
+                order="created_at.desc",
+                limit=1,
+            )
+            if recent and recent[0].get("agent_id"):
+                resolved_ids: Dict[str, Any] = {
+                    "agent_id": recent[0]["agent_id"],
+                    "instruction_version_id": recent[0].get("instruction_version_id"),
+                    "model_configuration_id": recent[0].get("model_configuration_id"),
+                }
+                _CONTROL_PLANE_IDS = resolved_ids
+                return resolved_ids
+        except Exception:
+            pass
         fallback_ids: Dict[str, Any] = {
             "agent_id": "00000000-0000-0000-0000-000000000001",
             "instruction_version_id": None,

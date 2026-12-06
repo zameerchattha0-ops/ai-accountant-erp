@@ -1329,6 +1329,60 @@ async def test_control_account_prefers_1100_2010_when_parented_and_revenue_subco
     assert str(svc_acc["parent_account_id"]) == svc_head["id"]
 
 
+@pytest.mark.allows_db
+@pytest.mark.asyncio
+async def test_ai_schema_unexposed_falls_back_to_public_view(monkeypatch):
+    """PGRST106 on ai schema switches _run_query to exposed public.ai_* views cleanly."""
+    from types import SimpleNamespace
+    import app.database as db_mod
+
+    calls = []
+
+    class _FakeQuery:
+        def __init__(self, target, is_ai_schema):
+            self._target = target
+            self._is_ai_schema = is_ai_schema
+
+        def select(self, *_):
+            return self
+
+        def limit(self, *_):
+            return self
+
+        def eq(self, *_):
+            return self
+
+        def execute(self):
+            calls.append((self._target, self._is_ai_schema))
+            if self._is_ai_schema:
+                err = RuntimeError("{'message': 'Invalid schema: ai', 'code': 'PGRST106'}")
+                err.code = "PGRST106"
+                raise err
+            return SimpleNamespace(data=[{"id": "sess-1", "status": "WAITING_FOR_USER"}])
+
+    class _FakeClient:
+        def schema(self, name):
+            assert name == "ai"
+            return SimpleNamespace(table=lambda t: _FakeQuery(t, True))
+
+        def table(self, name):
+            return _FakeQuery(name, False)
+
+    monkeypatch.setattr(db_mod, "_AI_SCHEMA_AVAILABLE", None)
+    monkeypatch.setattr(db_mod, "get_service_client", lambda: _FakeClient())
+
+    row1 = await db_mod.fetch_one("ai_execution_sessions", filters={"id": "sess-1"})
+    row2 = await db_mod.fetch_one("ai_execution_sessions", filters={"id": "sess-1"})
+    assert row1 == {"id": "sess-1", "status": "WAITING_FOR_USER"}
+    assert row2 == {"id": "sess-1", "status": "WAITING_FOR_USER"}
+    assert calls == [
+        ("execution_sessions", True),
+        ("ai_execution_sessions", False),
+        ("ai_execution_sessions", False),
+    ]
+
+
+
 
 
 

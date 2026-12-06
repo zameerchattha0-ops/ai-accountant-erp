@@ -694,19 +694,23 @@ async def get_gemini_tool_definitions(
             tool_ids = list(slug_to_id.values())
             from app.database import _execute, get_service_client
 
-            param_rows = (
-                (
-                    await _execute(
-                        get_service_client()
-                        .schema("ai")
-                        .table("tool_parameters")
-                        .select("tool_id,parameter_name,description,data_type,required,position")
-                        .in_("tool_id", tool_ids)
-                        .limit(2000)
-                    )
-                ).data
-                or []
-            )
+            try:
+                param_rows = (
+                    (
+                        await _execute(
+                            get_service_client()
+                            .schema("ai")
+                            .table("tool_parameters")
+                            .select("tool_id,parameter_name,description,data_type,required,position")
+                            .in_("tool_id", tool_ids)
+                            .limit(2000)
+                        )
+                    ).data
+                    or []
+                )
+            except Exception as _tp_exc:
+                log.debug("tool_router.tool_parameters_unavailable", error=str(_tp_exc)[:150])
+                param_rows = []
             for row in param_rows:
                 tool_params.setdefault(row["tool_id"], []).append(row)
 
