@@ -1738,7 +1738,9 @@ def _cash_sale_fast_path_call(
 
     nature = str(entities.get("transaction_nature") or "").upper()
 
-    if nature not in ("GOODS", "SERVICE", "INVENTORY"):
+    if nature not in ("GOODS", "SERVICE", "INVENTORY") and not (
+        nature == "OTHER_INCOME" and entities.get("revenue_account_id")
+    ):
 
         return None
 
@@ -2351,7 +2353,9 @@ def _invoice_fast_path_call(
 
     nature = str(entities.get("transaction_nature") or "").upper()
 
-    if nature not in ("GOODS", "SERVICE", "INVENTORY"):
+    if nature not in ("GOODS", "SERVICE", "INVENTORY") and not (
+        nature == "OTHER_INCOME" and entities.get("revenue_account_id")
+    ):
 
         return None
 
@@ -2672,7 +2676,9 @@ async def _catalog_check_question(
 
     nature = str(entities.get("transaction_nature") or "").upper()
 
-    if nature not in ("GOODS", "SERVICE", "INVENTORY"):
+    if nature not in ("GOODS", "SERVICE", "INVENTORY") and not (
+        nature == "OTHER_INCOME" and entities.get("revenue_account_id")
+    ):
 
         return None
 
@@ -4407,6 +4413,16 @@ async def _revenue_ledger_review_gate(
     decision = entities.get("revenue_ledger_decision")
 
     label = rls.stream_label(item)
+
+    if (
+        str(entities.get("transaction_nature") or "").upper() == "OTHER_INCOME"
+        and not decision
+    ):
+        other_acc = await rls.find_other_income_account(organization_id)
+        if other_acc and other_acc.get("id"):
+            entities["revenue_account_id"] = str(other_acc["id"])
+            entities["revenue_account_resolved"] = "existing"
+            return None
 
 
 
@@ -9948,6 +9964,17 @@ async def execute(
                     log.warning("agent.contextual_nature_failed", error=str(_exc)[:200])
 
         execution_plan.classification = classification
+        _cls_ents = execution_plan.extracted_entities
+        if isinstance(_cls_ents, dict):
+            _cls_nat = getattr(classification, "transaction_nature", None)
+            if (
+                _cls_nat not in (None, "UNKNOWN", "OTHER")
+                and execution_plan.transaction_nature_source != "USER_ANSWER"
+                and (not _cls_ents.get("transaction_nature") or _cls_nat == "PREPAID_EXPENSE")
+            ):
+                _cls_ents["transaction_nature"] = _cls_nat
+            if getattr(classification, "account_hint_code", None) and not _cls_ents.get("account_hint"):
+                _cls_ents["account_hint"] = classification.account_hint_code
 
         await _log_step(session_id, "CLASSIFICATION", {
 
@@ -17437,7 +17464,7 @@ async def resume_with_clarification(
                     cs_args["items"] = merged_entities["line_items"]
                 if merged_entities.get("customer_name") or merged_entities.get("name"):
                     cs_args["customer_name"] = str(merged_entities.get("customer_name") or merged_entities.get("name")).strip()
-                for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode"):
+                for _tk in ("tax_amount", "tax_rate_percent", "tax_pricing_mode", "revenue_account_id"):
                     if merged_entities.get(_tk) is not None:
                         cs_args[_tk] = merged_entities[_tk]
                 single_hop_call = ToolCall(tool_name="record_cash_sale", arguments=cs_args)

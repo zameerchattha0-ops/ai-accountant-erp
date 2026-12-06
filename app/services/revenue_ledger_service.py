@@ -184,6 +184,42 @@ async def find_general_revenue(
     return None
 
 
+async def find_other_income_account(
+    organization_id: uuid.UUID,
+) -> Optional[Dict[str, Any]]:
+    """Find or derive a postable non-operating Other Income ledger (e.g. 4900)."""
+    rows = await list_revenue_accounts(organization_id)
+    other_names = (
+        "general other income",
+        "other income",
+        "miscellaneous income",
+        "sundry income",
+    )
+    preferred: Optional[Dict[str, Any]] = None
+    for wanted in other_names:
+        match = next(
+            (
+                r for r in rows
+                if r.get("is_active", True) is not False and _norm(r.get("name")) == wanted
+            ),
+            None,
+        )
+        if match is not None:
+            preferred = match
+            break
+    if preferred is None:
+        preferred = next(
+            (
+                r for r in rows
+                if r.get("is_active", True) is not False and str(r.get("code") or "") == "4900"
+            ),
+            None,
+        )
+    if preferred is None:
+        return None
+    return await resolve_postable_general_revenue(organization_id, preferred_account=preferred)
+
+
 async def resolve_postable_general_revenue(
     organization_id: uuid.UUID,
     *,
@@ -209,6 +245,60 @@ async def resolve_postable_general_revenue(
         and preferred_account.get("is_active", True) is not False
     ):
         return preferred_account
+
+    # If the caller explicitly preferred a grouping parent (e.g. ``4900 Other Income``
+    # that has child ``4900-001 Interest Income``, or ``4001 Revenue from Services``),
+    # resolve or create a postable leaf UNDER that parent BEFORE falling back to
+    # unrelated operating sales accounts like ``4000-007 General Sales Revenue``.
+    if (
+        preferred_account
+        and preferred_account.get("id")
+        and str(preferred_account["id"]) in group_ids
+    ):
+        pref_low = _norm(preferred_account.get("name"))
+        pref_code = str(preferred_account.get("code") or "")
+        is_svc = pref_low == "revenue from services"
+        is_other = "other" in pref_low or pref_code.startswith("49")
+        leaf_name = (
+            "General Services Revenue"
+            if is_svc
+            else ("General Other Income" if is_other else "General Sales Revenue")
+        )
+        for r in rows:
+            if _norm(r.get("name")) == _norm(leaf_name) and str(r.get("id") or "") not in group_ids:
+                return r
+        child_general = next(
+            (
+                r for r in rows
+                if str(r.get("parent_account_id") or "") == str(preferred_account["id"])
+                and str(r.get("id") or "") not in group_ids
+                and r.get("is_active", True) is not False
+                and any(k in _norm(r.get("name")) for k in ("general", "misc", "sundry", "other"))
+            ),
+            None,
+        )
+        if child_general is not None:
+            return child_general
+        code = await _next_child_code(organization_id, preferred_account)
+        try:
+            created = await a_repo.create_account(
+                organization_id=organization_id,
+                code=code,
+                name=leaf_name,
+                account_type="REVENUE",
+                normal_balance="CREDIT",
+                parent_account_id=uuid.UUID(str(preferred_account["id"])),
+                description=f"{leaf_name} leaf account under {preferred_account.get('name') or 'Revenue'} heading.",
+            )
+            if created:
+                log.info("revenue_ledger.general_leaf_created", code=code, name=leaf_name)
+                return created
+        except Exception as exc:
+            log.warning("revenue_ledger.general_leaf_create_failed", error=str(exc)[:120])
+            refreshed = await list_revenue_accounts(organization_id)
+            for r in refreshed:
+                if _norm(r.get("name")) == _norm(leaf_name):
+                    return r
 
     postable = [
         r for r in rows
@@ -511,7 +601,7 @@ def extract_account_name(answer: Any) -> str:
     # Unquoted: strip the common wrapper phrases around a bare name.
     cleaned = re.sub(
         r"^(?:please\s+)?(?:use|keep|book(?:\s+it)?|put\s+it|credit)\s+"
-        r"(?:the\s+)?existing\s+(?:revenue\s+)?account\s+",
+        r"(?:the\s+)?existing\s+(?:(?:revenue\s+)?account\s+)?",
         "",
         raw,
         flags=re.IGNORECASE,
@@ -546,12 +636,18 @@ async def apply_decision(
     named = extract_account_name(named_account or decision)
     if named and named.upper() not in ("CREATE", "YES", "CREATE IT"):
         norm_named = _norm(named)
+        _code_m = re.match(r"^(\d{3,6}(?:-\d{1,4})?)\s*[-:]?\s*(.*)$", named.strip())
+        code_tok = _code_m.group(1).strip() if _code_m else ""
+        name_tok = _norm(_code_m.group(2)) if _code_m and _code_m.group(2).strip() else norm_named
         matches = [
-            r for r in rows if _norm(r.get("name")) == norm_named
+            r for r in rows
+            if (code_tok and str(r.get("code") or "").strip() == code_tok)
+            or _norm(r.get("name")) in (norm_named, name_tok)
         ]
-        if not matches:
+        if not matches and name_tok:
             matches = [
-                r for r in rows if norm_named in _norm(r.get("name")) or _norm(r.get("name")) in norm_named
+                r for r in rows
+                if name_tok in _norm(r.get("name")) or _norm(r.get("name")) in name_tok
             ]
         if len(matches) == 1:
             log.info(

@@ -982,6 +982,16 @@ async def expense_category_gap(
     """A KNOWN expense category without its own ledger → creation gap."""
     from app.classifier import _matched_expense_label, _propose_expense_account
 
+    _nature = str(entities.get("transaction_nature") or "").upper()
+    _settle = str(entities.get("settlement_position") or "").upper()
+    _hint = str(entities.get("account_hint") or "").strip()
+    if (
+        _nature in ("PREPAID_EXPENSE", "PREPAYMENT", "OWNER_DRAWING", "EQUITY_DRAWING", "FIXED_ASSET")
+        or _settle == "ACCRUAL_PREPAID"
+        or _hint == "1300"
+    ):
+        return None
+
     text = " ".join(
         str(x) for x in (
             entities.get("item_description"), entities.get("description"), message
@@ -1264,8 +1274,17 @@ async def preflight_account_gaps(
     ):
         _add(await fixed_asset_account_gap(organization_id, entities=ents))
 
+    _nature_u = str(ents.get("transaction_nature") or "").upper()
+    _settle_u = str(ents.get("settlement_position") or "").upper()
+    _hint_u = str(ents.get("account_hint") or "").strip()
     # (c) a KNOWN expense category REQUIRES its own ledger
-    if "create_expense" in names or intent == "record_expense":
+    #     (skip prepayments, equity drawings, and fixed-asset acquisitions)
+    if (
+        ("create_expense" in names or intent == "record_expense")
+        and _nature_u not in ("PREPAID_EXPENSE", "PREPAYMENT", "OWNER_DRAWING", "EQUITY_DRAWING", "FIXED_ASSET")
+        and _settle_u != "ACCRUAL_PREPAID"
+        and _hint_u != "1300"
+    ):
         _add(await expense_category_gap(
             organization_id, entities=ents, message=message,
         ))

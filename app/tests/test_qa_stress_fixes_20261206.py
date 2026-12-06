@@ -562,3 +562,166 @@ class TestAgentRecoveryAndDepreciationGuard:
             if '"failed_operations": failed_ops' in line:
                 assert (len(line) - len(line.lstrip())) > base_indent
                 break
+
+
+class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
+    @pytest.mark.asyncio
+    async def test_preflight_skips_expense_category_gap_for_prepaid_insurance(self, monkeypatch):
+        from app.account_resolution import expense_category_gap, preflight_account_gaps
+        from app.models.schemas import ToolCall
+        from app.repositories import account_repository as a_repo
+
+        async def fake_chart(org_id, account_type=None, limit=150):
+            if account_type == "EXPENSE":
+                return [
+                    {"id": str(uuid.uuid4()), "code": "5000", "name": "Cost of Goods Sold", "account_type": "EXPENSE"},
+                    {"id": str(uuid.uuid4()), "code": "6200", "name": "Utilities Expense", "account_type": "EXPENSE"},
+                ]
+            return []
+
+        async def fake_next_code(org_id, base):
+            return base
+
+        monkeypatch.setattr(a_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(a_repo, "next_available_code", fake_next_code)
+        monkeypatch.setattr(a_repo, "search_accounts", lambda *a, **kw: __import__("asyncio").sleep(0, result=[]))
+
+        msg = "Paid 120,000 via bank transfer today to Jubilee Insurance for a 12-month annual office insurance policy"
+        tc = ToolCall(
+            tool_name="create_expense",
+            arguments={"description": msg, "subtotal": 120000.0, "total": 120000.0, "payment_mode": "BANK"},
+        )
+        gaps = await preflight_account_gaps(
+            ORG_ID,
+            tool_calls=[tc],
+            entities={
+                "transaction_nature": "PREPAID_EXPENSE",
+                "settlement_position": "ACCRUAL_PREPAID",
+                "account_hint": "1300",
+                "item_description": "12-month annual office insurance policy",
+            },
+            intent="record_expense",
+            message=msg,
+        )
+        assert not any("insurance" in (g.name or "").lower() for g in gaps)
+
+        # Control check: plain OPERATING_EXPENSE insurance still proposes Insurance Expense when absent
+        normal_gap = await expense_category_gap(
+            ORG_ID,
+            entities={"transaction_nature": "OPERATING_EXPENSE", "item_description": "office insurance"},
+            message="Paid monthly office insurance",
+        )
+        assert normal_gap is not None
+        assert "insurance" in normal_gap.name.lower()
+
+    @pytest.mark.asyncio
+    async def test_scrap_sale_uses_4900_other_income_leaf_never_4000_007(self, monkeypatch):
+        from app.agent import _cash_sale_fast_path_call, _revenue_ledger_review_gate
+        from app.repositories import account_repository as a_repo
+        from app.services import revenue_ledger_service as rls
+
+        p_4000 = str(uuid.uuid4())
+        id_4000_007 = str(uuid.uuid4())
+        id_4900 = str(uuid.uuid4())
+        id_4900_001 = str(uuid.uuid4())
+        id_4900_002 = str(uuid.uuid4())
+        chart = [
+            {"id": p_4000, "code": "4000", "name": "Product Sales", "account_type": "REVENUE", "parent_account_id": None, "is_active": True},
+            {"id": id_4000_007, "code": "4000-007", "name": "General Sales Revenue", "account_type": "REVENUE", "parent_account_id": p_4000, "is_active": True},
+            {"id": id_4900, "code": "4900", "name": "Other Income", "account_type": "REVENUE", "parent_account_id": None, "is_active": True},
+            {"id": id_4900_001, "code": "4900-001", "name": "Interest Income", "account_type": "REVENUE", "parent_account_id": id_4900, "is_active": True},
+        ]
+
+        async def fake_chart(org_id, account_type=None, limit=150):
+            return list(chart)
+
+        async def fake_group_ids(org_id):
+            return {p_4000, id_4900}
+
+        async def fake_create_account(**kw):
+            acc = {
+                "id": id_4900_002,
+                "code": kw["code"],
+                "name": kw["name"],
+                "account_type": "REVENUE",
+                "parent_account_id": str(kw.get("parent_account_id") or ""),
+                "is_active": True,
+            }
+            chart.append(acc)
+            return acc
+
+        async def fake_hier_code(org_id, parent_code, width=3):
+            return f"{parent_code}-002"
+
+        monkeypatch.setattr(a_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(a_repo, "get_grouping_account_ids", fake_group_ids)
+        monkeypatch.setattr(a_repo, "next_hierarchical_child_code", fake_hier_code)
+        monkeypatch.setattr(a_repo, "next_available_code", lambda org_id, base: __import__("asyncio").sleep(0, result=base))
+        monkeypatch.setattr(a_repo, "create_account", fake_create_account)
+
+        # 1. Answering "Use existing 4900 Other Income" strips wrapper and resolves 4900 (not 4000-007)
+        assert rls.extract_account_name("Use existing 4900 Other Income") == "4900 Other Income"
+        acc, created = await rls.apply_decision(
+            ORG_ID, "metal scrap", "USE_EXISTING", named_account="Use existing 4900 Other Income"
+        )
+        assert acc is not None and acc["id"] == id_4900 and created is False
+        leaf = await rls.resolve_postable_general_revenue(ORG_ID, preferred_account=acc)
+        assert leaf is not None
+        assert leaf["id"] == id_4900_002
+        assert leaf["name"] == "General Other Income"
+        assert leaf["id"] != id_4000_007
+
+        # 2. OTHER_INCOME cash sale resolves General Other Income directly without nagging
+        plan = SimpleNamespace(
+            intent="record_cash_sale",
+            extracted_entities={
+                "transaction_nature": "OTHER_INCOME",
+                "amount": 15000.0,
+                "transaction_date": "2026-12-06",
+                "item_description": "metal scrap and damaged packaging waste",
+            },
+        )
+        gate_q = await _revenue_ledger_review_gate(organization_id=ORG_ID, execution_plan=plan)
+        assert gate_q is None
+        assert plan.extracted_entities.get("revenue_account_id") == id_4900_002
+        calls = _cash_sale_fast_path_call(plan.extracted_entities)
+        assert calls and calls[0].arguments.get("revenue_account_id") == id_4900_002
+
+    @pytest.mark.asyncio
+    async def test_machinery_compressor_creates_debit_contra_never_computer_equipment(self, monkeypatch):
+        from app.repositories import account_repository as a_repo
+        from app.services.fixed_asset_service import _resolve_accumulated_depreciation_account
+
+        p_1510 = str(uuid.uuid4())
+        chart = [
+            {"id": p_1510, "code": "1510", "name": "Property, Plant & Equipment", "account_type": "ASSET", "normal_balance": "DEBIT"},
+            {"id": str(uuid.uuid4()), "code": "1510-001", "name": "Computer Equipment", "account_type": "ASSET", "normal_balance": "DEBIT"},
+            {"id": str(uuid.uuid4()), "code": "1510-002", "name": "Other Equipment & Fixtures", "account_type": "ASSET", "normal_balance": "DEBIT"},
+            {"id": str(uuid.uuid4()), "code": "1510-005", "name": "Accumulated Depreciation - Computer Equipment", "account_type": "ASSET", "normal_balance": "DEBIT"},
+        ]
+        captured = {}
+
+        async def fake_chart(org_id, account_type=None, limit=150):
+            return list(chart)
+
+        async def fake_next_code(org_id, base):
+            return base
+
+        async def fake_create_account(**kw):
+            captured.update(kw)
+            return {"id": str(uuid.uuid4()), **kw}
+
+        monkeypatch.setattr(a_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(a_repo, "next_available_code", fake_next_code)
+        monkeypatch.setattr(a_repo, "create_account", fake_create_account)
+
+        res = await _resolve_accumulated_depreciation_account(
+            ORG_ID,
+            asset_name="Industrial Air Compressor",
+            asset_account_name="Other Equipment & Fixtures",
+        )
+        assert res is not None
+        assert captured.get("code") == "1510-006"
+        assert captured.get("name") == "Accumulated Depreciation - Machinery & Equipment"
+        assert captured.get("normal_balance") == "DEBIT"
+        assert "Computer Equipment" not in str(res.get("name") or "")
