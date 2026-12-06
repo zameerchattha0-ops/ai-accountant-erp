@@ -134,11 +134,15 @@ async def _load_rules(operation: str) -> List[Dict[str, Any]]:
     if cached and now < cached[0]:
         return cached[1]
 
-    rules = await fetch_many(
-        "ai_validation_rules",
-        filters={"applies_to": operation, "status": "ACTIVE"},
-        order="priority.desc",
-    )
+    try:
+        rules = await fetch_many(
+            "ai_validation_rules",
+            filters={"applies_to": operation, "status": "ACTIVE"},
+            order="priority.desc",
+        )
+    except Exception as exc:
+        log.warning("validator.rules_load_failed", operation=operation, error=str(exc)[:160])
+        rules = []
     res = rules or []
     _RULES_CACHE[operation] = (now + _RULES_CACHE_TTL, res)
     return res
