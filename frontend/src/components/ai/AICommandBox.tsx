@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useCallback, useEffect, useSyncExternalStore } from "react";
+import Link from "next/link";
 import {
   Send,
   Paperclip,
@@ -8,37 +9,36 @@ import {
   Loader2,
   Sparkles,
   Zap,
-  MessageCircleQuestion,
   History,
   Plus,
   User,
   Bot,
   RotateCcw,
+  ArrowRight,
+  Check,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import type {
+  AgentResponse,
   AttachmentRef,
+  QuestionOption,
   UserRequest,
-  LivingDraft,
 } from "@/lib/types/api";
 import {
   ALLOWED_UPLOAD_MIMES,
   MAX_UPLOAD_BYTES,
 } from "@/lib/types/api";
 import { ExecutionStatus } from "@/lib/types/enums";
+import { legacyChipOptions } from "@/lib/ai/clarification";
+import { mdToDisplayText } from "@/lib/ai/markdown";
+import { formatCurrency } from "@/lib/utils/currency";
 import {
   agentRunStore,
   USE_BACKGROUND_RUNS,
   type AgentRunState,
 } from "@/lib/agent/agentRunStore";
 import AIProgress from "./AIProgress";
-import AIActionCard from "./AIActionCard";
-import AIClarification from "./AIClarification";
-import AIConfirmation from "./AIConfirmation";
-import LivingDraftCard from "./LivingDraftCard";
 import AIChatHistoryDrawer from "./AIChatHistoryDrawer";
-import IntentProgressionTracker from "./IntentProgressionTracker";
-import type { IntentProgression } from "@/lib/types/api";
 
 const PLACEHOLDERS = [
   "Ask anything or record a transaction (e.g. 'Cash purchase of Rs. 25,000')...",
@@ -48,10 +48,10 @@ const PLACEHOLDERS = [
 ];
 
 const QUICK_CHIPS = [
-  { label: "💰 Cash Position", prompt: "What is our current cash and bank balance across all accounts?" },
-  { label: "📊 Net Profit", prompt: "Show me this month's revenue, expenses, and net profit." },
-  { label: "📜 WHT Sec 153", prompt: "What are the latest Section 153 withholding tax rates for goods vs IT services?" },
-  { label: "🧾 Unpaid Bills", prompt: "Show me all outstanding supplier bills and upcoming due dates." },
+  { label: "Cash Position", prompt: "What is our current cash and bank balance across all accounts?" },
+  { label: "Net Profit", prompt: "Show me this month's revenue, expenses, and net profit." },
+  { label: "WHT Sec 153", prompt: "What are the latest Section 153 withholding tax rates for goods vs IT services?" },
+  { label: "Unpaid Bills", prompt: "Show me all outstanding supplier bills and upcoming due dates." },
 ];
 
 function getClarificationSummary(rawQuestion?: string): string {
@@ -66,6 +66,95 @@ function getClarificationSummary(rawQuestion?: string): string {
     if (q1 && q1[1]) return q1[1].trim();
   }
   return firstLine.length > 55 ? firstLine.slice(0, 52) + "..." : firstLine;
+}
+
+function collectSuggestionChips(
+  options?: string[],
+  questionOptions?: QuestionOption[][]
+): Array<{ value: string; label: string }> {
+  const list: Array<{ value: string; label: string }> = [];
+  const seen = new Set<string>();
+
+  if (questionOptions && questionOptions.length > 0) {
+    for (const group of questionOptions) {
+      if (!group) continue;
+      for (const opt of group) {
+        const val = opt.value || opt.label;
+        const norm = val.trim().toLowerCase();
+        if (val && !seen.has(norm)) {
+          seen.add(norm);
+          list.push(opt);
+        }
+      }
+    }
+  }
+
+  if (options && options.length > 0) {
+    for (const opt of legacyChipOptions(options, list)) {
+      const norm = opt.trim().toLowerCase();
+      if (opt && !seen.has(norm)) {
+        seen.add(norm);
+        list.push({ value: opt, label: opt });
+      }
+    }
+  }
+
+  return list;
+}
+
+function renderProseWithLinks(text: string) {
+  const linkTokenRe = /(\[[^\]]+\]\(\/[a-zA-Z0-9/_-]+\))/g;
+  const linkExtractRe = /^\[([^\]]+)\]\((\/[a-zA-Z0-9/_-]+)\)$/;
+
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line, lineIdx) => {
+      const trimmed = line.trim();
+      if (!trimmed) return <div key={lineIdx} className="h-1.5" />;
+      const parts = trimmed.split(linkTokenRe);
+      const hasLinks = parts.some((p) => linkExtractRe.test(p));
+      if (!hasLinks) {
+        const cleaned = mdToDisplayText(trimmed);
+        return cleaned ? (
+          <p key={lineIdx} className="whitespace-pre-line">
+            {cleaned}
+          </p>
+        ) : null;
+      }
+      return (
+        <div key={lineIdx} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          {parts.map((part, partIdx) => {
+            const m = part.match(linkExtractRe);
+            if (m) {
+              return (
+                <Link
+                  key={partIdx}
+                  href={m[2]}
+                  className="inline-flex items-center gap-1 text-ai-600 hover:underline font-medium"
+                >
+                  {m[1]}
+                </Link>
+              );
+            }
+            const cleanedText = mdToDisplayText(part.replace(/^\s*\|\s*|\s*\|\s*$/g, ""));
+            return cleanedText ? <span key={partIdx}>{cleanedText}</span> : null;
+          })}
+        </div>
+      );
+    })
+    .filter(Boolean);
+}
+
+function resolveEntityRoute(msgResponse: AgentResponse | null): string | null {
+  if (!msgResponse) return null;
+  for (const e of msgResponse.affected_entities ?? []) {
+    if (e?.type === "invoice" && e?.id) return `/sales/invoices/${e.id}`;
+    if (e?.type === "quotation" && e?.id) return `/sales/quotations/${e.id}`;
+    if (e?.type === "purchase_bill" && e?.id) return `/purchases/bills/${e.id}`;
+    if (e?.type === "purchase_order" && e?.id) return `/purchases/orders/${e.id}`;
+  }
+  return null;
 }
 
 export default function AICommandBox() {
@@ -102,12 +191,10 @@ export default function AICommandBox() {
     conversationTitle,
   } = run;
 
-  // Boot reattach watcher once per session
   useEffect(() => {
     agentRunStore.ensureReattach();
   }, []);
 
-  // Auto-scroll chat to bottom inside its container (without scrolling the outer window/page)
   useEffect(() => {
     const container = chatContainerRef.current;
     if (container && messages.length > 0) {
@@ -124,13 +211,6 @@ export default function AICommandBox() {
   const clarificationSummary = isAwaitingClarification
     ? getClarificationSummary(response?.question)
     : "";
-
-  const latestAssistantMessage = [...messages].reverse().find((m) => m.role === "assistant");
-  const activeProgression: IntentProgression | undefined =
-    response?.intent_progression ||
-    (response?.data?.intent_progression as IntentProgression | undefined) ||
-    latestAssistantMessage?.response?.intent_progression ||
-    (latestAssistantMessage?.response?.data?.intent_progression as IntentProgression | undefined);
 
   const autoGrow = useCallback(() => {
     const el = textareaRef.current;
@@ -154,7 +234,6 @@ export default function AICommandBox() {
     if (!textToSend && attachments.length === 0) return;
     setLastSubmittedText(textToSend);
 
-    // If currently awaiting clarification, typing an answer into the command bar submits the clarification
     if (
       response?.status === ExecutionStatus.AWAITING_CLARIFICATION &&
       response?.execution_id &&
@@ -250,7 +329,7 @@ export default function AICommandBox() {
         </div>
       </div>
 
-      {/* Main Conversation Stream (Claude-Style Multi-Turn Thread) */}
+      {/* Pure Conversational Stream (LLM & Person only, zero embedded cards) */}
       {hasMessages && (
         <div
           ref={chatContainerRef}
@@ -259,20 +338,36 @@ export default function AICommandBox() {
           {messages.map((msg, index) => {
             const isUser = msg.role === "user";
             const isLatestAssistant = !isUser && index === messages.length - 1;
-            const msgResponse = msg.response || (isLatestAssistant && !msg.streaming ? response : null);
-            const livingDraft = msgResponse?.living_draft || (msgResponse?.data?.living_draft as LivingDraft);
-            const isClarifyingRound = !isUser && (
-              String(msgResponse?.status || "").toUpperCase() === "AWAITING_CLARIFICATION" ||
-              (isLatestAssistant && String(response?.status || "").toUpperCase() === "AWAITING_CLARIFICATION") ||
-              Boolean(msgResponse?.question && msg.content && msg.content.trim() === msgResponse.question.trim())
-            );
-            const isDuplicateCompletedBubble = !isUser && Boolean(
-              msgResponse?.status === ExecutionStatus.COMPLETED &&
-              msgResponse?.summary &&
-              msg.content &&
-              (msg.content.trim() === msgResponse.summary.trim() || msgResponse.summary.trim().includes(msg.content.trim()))
-            );
-            const shouldSuppressBubble = isClarifyingRound || isDuplicateCompletedBubble;
+            const msgResponse =
+              msg.response || (isLatestAssistant && !msg.streaming ? response : null);
+
+            const status = msgResponse?.status;
+            const isClarifying = status === ExecutionStatus.AWAITING_CLARIFICATION;
+            const isConfirming = status === ExecutionStatus.AWAITING_CONFIRMATION;
+            const isCompleted = status === ExecutionStatus.COMPLETED;
+            const isRejected = status === ExecutionStatus.REJECTED;
+            const isFailed = status === ExecutionStatus.FAILED;
+
+            const isActivePrompt =
+              isLatestAssistant &&
+              (isClarifying || isConfirming) &&
+              response?.execution_id === msgResponse?.execution_id;
+
+            const assistantText = isClarifying
+              ? msgResponse?.question || msg.content || "I need a bit more detail to proceed."
+              : msgResponse?.summary ||
+              msg.content ||
+              (isRejected
+                ? "Cancelled — nothing was posted."
+                : isFailed
+                  ? "Could not complete that request. Please try again."
+                  : "");
+
+            const chips = isClarifying
+              ? collectSuggestionChips(msgResponse?.options, msgResponse?.question_options)
+              : [];
+            const detailRoute = isCompleted ? resolveEntityRoute(msgResponse) : null;
+            const impactEntries = msgResponse?.accounting_impact ?? [];
 
             return (
               <div
@@ -290,128 +385,124 @@ export default function AICommandBox() {
 
                 <div
                   className={cn(
-                    "space-y-3 max-w-[90%] md:max-w-[85%]",
+                    "space-y-2 max-w-[90%] md:max-w-[85%]",
                     isUser ? "flex flex-col items-end" : "flex-1"
                   )}
                 >
-                  {/* Message Bubble (strictly suppressed for clarification cards and action cards to prevent duplicate text) */}
-                  {!shouldSuppressBubble && (
-                    <div
-                      className={cn(
-                        "px-4 py-2.5 rounded-2xl shadow-3xs leading-relaxed",
-                        isUser
-                          ? "bg-ai-600 text-white rounded-tr-xs"
-                          : "bg-bg-muted/70 text-text-primary border border-border-subtle rounded-tl-xs"
-                      )}
-                    >
-                      {msg.content ? (
-                        <div className="whitespace-pre-wrap">{msg.content}</div>
-                      ) : msg.streaming && loading ? (
-                        <div className="flex items-center gap-2 text-text-muted py-0.5">
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-ai-600" />
-                          <span className="text-xs">Analyzing accounting policies & records...</span>
-                        </div>
-                      ) : null}
+                  {/* Conversational Message Bubble */}
+                  <div
+                    className={cn(
+                      "px-4 py-2.5 rounded-2xl shadow-3xs leading-relaxed space-y-2",
+                      isUser
+                        ? "bg-ai-600 text-white rounded-tr-xs"
+                        : "bg-bg-muted/70 text-text-primary border border-border-subtle rounded-tl-xs"
+                    )}
+                  >
+                    {isUser ? (
+                      <div className="whitespace-pre-wrap">{msg.content}</div>
+                    ) : assistantText ? (
+                      <>
+                        <div className="space-y-1">{renderProseWithLinks(assistantText)}</div>
+
+                        {/* Compact inline ledger lines during confirmation only when helpful */}
+                        {isConfirming && impactEntries.length > 0 && (
+                          <div className="pt-1.5 border-t border-border-subtle/70 text-xs text-text-secondary space-y-0.5 font-mono">
+                            {impactEntries.map((entry, idx) => (
+                              <div key={idx} className="flex justify-between gap-4">
+                                <span className="truncate">{entry.account}</span>
+                                <span className="tabular-nums shrink-0">
+                                  {entry.debit != null
+                                    ? `Dr ${formatCurrency(entry.debit)}`
+                                    : entry.credit != null
+                                      ? `Cr ${formatCurrency(entry.credit)}`
+                                      : ""}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {detailRoute && (
+                          <div className="pt-0.5 text-xs">
+                            <Link
+                              href={detailRoute}
+                              className="inline-flex items-center gap-1 text-ai-600 hover:underline font-medium"
+                            >
+                              <span>Open document</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </Link>
+                          </div>
+                        )}
+                      </>
+                    ) : msg.streaming && loading ? (
+                      <div className="flex items-center gap-2 text-text-muted py-0.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-ai-600" />
+                        <span className="text-xs">Thinking...</span>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Lightweight inline quick-reply suggestion chips */}
+                  {!isUser && isActivePrompt && chips.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pl-1">
+                      {chips.map((chip, cIdx) => (
+                        <button
+                          key={`${chip.value}-${cIdx}`}
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleClarify(chip.value || chip.label)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-bg-surface hover:bg-ai-50 text-ai-700 border border-border-default hover:border-ai-300 transition-colors disabled:opacity-50"
+                        >
+                          <span>{chip.label}</span>
+                          <ArrowRight className="w-3 h-3 opacity-70" />
+                        </button>
+                      ))}
                     </div>
                   )}
 
-                  {/* Assistant Interactive Cards & Live Draft (Rendered seamlessly in-flow) */}
-                  {!isUser && msgResponse && (
-                    <div className="space-y-3 w-full">
-                      {/* Real-time Living Draft Voucher Card (only rendered when reviewing, never during clarification) */}
-                      {Boolean(livingDraft) && msgResponse.status !== ExecutionStatus.AWAITING_CLARIFICATION && (
-                        <LivingDraftCard
-                          draft={livingDraft!}
-                          className="w-full shadow-xs"
-                          onAction={(actionType, payload) => {
-                            const actionId = (payload?.action_id as string) || actionType;
-                            if (actionId === "post_to_ledger" || actionId === "submit") {
-                              handleConfirm(true);
-                            } else if (actionId === "modify_terms") {
-                              textareaRef.current?.focus();
-                            } else if (actionId === "run_scenario") {
-                              handleSend("Simulate lease vs buy for this asset");
-                            } else if (actionType === "select_account" && payload?.account_name) {
-                              handleClarify(`Use account ${payload.account_code || ""} (${payload.account_name})`);
-                            } else if (actionType === "adjust_slider" && payload?.slider_value) {
-                              handleClarify(`Set useful life to ${payload.slider_value} years`);
-                            } else if (actionType === "toggle_wht") {
-                              handleClarify(payload?.is_enabled ? "Apply Section 153 WHT deduction" : "Do not deduct Section 153 WHT");
-                            }
-                          }}
-                        />
-                      )}
+                  {/* Lightweight inline Confirm / Cancel buttons */}
+                  {!isUser && isActivePrompt && isConfirming && (
+                    <div className="flex items-center gap-2 pl-1">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleConfirm(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-ai-600 hover:bg-ai-700 text-white transition-colors disabled:opacity-50"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Confirm</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleConfirm(false)}
+                        className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-bg-surface hover:bg-bg-muted text-text-secondary border border-border-default transition-colors disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
 
-                      {/* Clarification Round */}
-                      {msgResponse.status === ExecutionStatus.AWAITING_CLARIFICATION && (
-                        <AIClarification
-                          question={msgResponse.question || "I need a bit more information."}
-                          options={msgResponse.options}
-                          questionOptions={msgResponse.question_options}
-                          onAnswer={handleClarify}
-                          disabled={loading}
-                        />
-                      )}
-
-                      {/* Confirmation Round */}
-                      {msgResponse.status === ExecutionStatus.AWAITING_CONFIRMATION && (
-                        <AIConfirmation
-                          summary={msgResponse.summary || ""}
-                          riskLevel={msgResponse.risk_level}
-                          accountingImpact={msgResponse.accounting_impact}
-                          transactionDate={
-                            typeof msgResponse.data?.transaction_date === "string"
-                              ? msgResponse.data.transaction_date
-                              : undefined
-                          }
-                          dateDefaulted={Boolean(msgResponse.data?.date_defaulted)}
-                          onDecision={handleConfirm}
-                          disabled={loading}
-                        />
-                      )}
-
-                      {/* Completed Action Card */}
-                      {msgResponse.status === ExecutionStatus.COMPLETED && (
-                        <AIActionCard response={msgResponse} />
-                      )}
-
-                      {/* Rejected State */}
-                      {msgResponse.status === ExecutionStatus.REJECTED && (
-                        <div className="p-3.5 rounded-xl bg-bg-muted text-xs text-text-secondary space-y-1 border border-border-subtle">
-                          <p className="font-semibold text-text-primary">Action cancelled</p>
-                          <p className="text-text-muted">
-                            {msgResponse.summary || "The proposed transaction was rejected and nothing was posted."}
-                          </p>
-                        </div>
-                      )}
-
-                      {/* Failed State with One-Click Retry */}
-                      {msgResponse.status === ExecutionStatus.FAILED && (
-                        <div className="p-3.5 rounded-xl bg-error-50 text-xs text-error-700 space-y-2 border border-error-200">
-                          <div className="flex items-center justify-between">
-                            <p className="font-semibold text-error-800">Operation could not be completed</p>
-                            {Boolean(lastSubmittedText) && (
-                              <button
-                                type="button"
-                                onClick={() => handleSend(lastSubmittedText)}
-                                className="px-2.5 py-1 text-[11px] font-medium bg-white hover:bg-error-50 text-error-700 border border-error-200 rounded-lg shadow-2xs transition-colors flex items-center gap-1"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>Retry</span>
-                              </button>
-                            )}
-                          </div>
-                          <p className="text-error-600">
-                            {msgResponse.summary || "The operation could not be completed. Please try again."}
-                          </p>
-                        </div>
-                      )}
+                  {/* Inline Retry action for failed turns */}
+                  {!isUser && isFailed && isLatestAssistant && Boolean(lastSubmittedText) && (
+                    <div className="pl-1">
+                      <button
+                        type="button"
+                        onClick={() => handleSend(lastSubmittedText)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium bg-bg-surface hover:bg-bg-muted text-text-secondary border border-border-default rounded-full transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Retry</span>
+                      </button>
                     </div>
                   )}
 
                   <div className="text-[10px] text-text-muted font-mono px-1">
                     {hasMounted && msg.createdAt
-                      ? new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                      ? new Date(msg.createdAt).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
                       : ""}
                   </div>
                 </div>
@@ -427,31 +518,25 @@ export default function AICommandBox() {
         </div>
       )}
 
-      {/* Live Intent Progression Tracker pinned directly above the command input bar */}
-      {activeProgression && (
-        <IntentProgressionTracker progression={activeProgression} className="animate-in fade-in slide-in-from-bottom-1 duration-200" />
-      )}
-
-      {/* Hero / Command Input Box */}
-      <div className={cn(
-        "glass rounded-2xl p-1.5 shadow-md border transition-all bg-bg-surface",
-        isAwaitingClarification
-          ? "border-ai-300 ring-2 ring-ai-100"
-          : "border-border-default hover:border-ai-300 focus-within:border-ai-400 focus-within:ring-2 focus-within:ring-ai-100"
-      )}>
-        {/* Active Clarification Turn Indicator Pill */}
+      {/* Command Input Box */}
+      <div
+        className={cn(
+          "glass rounded-2xl p-1.5 shadow-md border transition-all bg-bg-surface",
+          isAwaitingClarification
+            ? "border-ai-300 ring-2 ring-ai-100"
+            : "border-border-default hover:border-ai-300 focus-within:border-ai-400 focus-within:ring-2 focus-within:ring-ai-100"
+        )}
+      >
         {isAwaitingClarification && (
-          <div className="flex items-center gap-1.5 px-3 py-1.5 mb-1 mx-1 rounded-xl bg-ai-50 border border-ai-200 text-ai-800 text-xs shadow-3xs animate-in fade-in duration-150">
-            <MessageCircleQuestion className="w-3.5 h-3.5 text-ai-600 shrink-0" />
-            <span className="truncate flex-1">
-              <span className="font-semibold text-ai-900">Answering:</span>{" "}
-              <span className="text-ai-700">{clarificationSummary}</span>
+          <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs text-ai-700">
+            <span className="truncate">
+              Replying to: <span className="font-medium">{clarificationSummary}</span>
             </span>
             <button
               type="button"
               onClick={handleDismissResult}
-              title="Dismiss clarification and start new command"
-              className="text-ai-400 hover:text-ai-700 hover:bg-ai-100 p-0.5 rounded-md transition-colors shrink-0"
+              title="Dismiss clarification and start new message"
+              className="text-ai-400 hover:text-ai-700 p-0.5 rounded-md transition-colors shrink-0"
             >
               <X className="w-3 h-3" />
             </button>
@@ -476,16 +561,15 @@ export default function AICommandBox() {
             onKeyDown={handleKeyDown}
             placeholder={
               isAwaitingClarification
-                ? `Answering: "${clarificationSummary}" (or type answer here)...`
+                ? `Answer "${clarificationSummary}" or pick a suggestion above...`
                 : hasMessages
-                ? "Ask a follow-up or give instruction (e.g. 'Use Meezan Bank', 'Simulate lease vs buy')..."
-                : PLACEHOLDERS[placeholderIdx]
+                  ? "Ask a follow-up or give instruction (e.g. 'Use Meezan Bank', 'Simulate lease vs buy')..."
+                  : PLACEHOLDERS[placeholderIdx]
             }
             rows={1}
             className="flex-1 bg-transparent text-sm text-text-primary placeholder:text-text-muted resize-none focus:outline-none py-1 min-h-[38px] max-h-[140px] leading-relaxed"
           />
 
-          {/* Model indicator & Action Controls */}
           <div className="flex items-center gap-1.5 shrink-0 self-center">
             <label
               htmlFor="ai-command-file"
@@ -506,7 +590,9 @@ export default function AICommandBox() {
                   e.target.value = "";
                   const valid = files.filter((f) => {
                     if (!ALLOWED_UPLOAD_MIMES.has(f.type)) {
-                      agentRunStore.setError(`${f.name}: only PNG, JPEG or WEBP images are supported.`);
+                      agentRunStore.setError(
+                        `${f.name}: only PNG, JPEG or WEBP images are supported.`
+                      );
                       return false;
                     }
                     if (f.size > MAX_UPLOAD_BYTES) {
@@ -547,8 +633,8 @@ export default function AICommandBox() {
                 loading
                   ? "bg-ai-100 text-ai-500 cursor-wait"
                   : isAwaitingClarification && message.trim()
-                  ? "bg-ai-600 hover:bg-ai-700 text-white shadow-2xs"
-                  : "bg-ai-500 hover:bg-ai-600 text-white shadow-2xs"
+                    ? "bg-ai-600 hover:bg-ai-700 text-white shadow-2xs"
+                    : "bg-ai-500 hover:bg-ai-600 text-white shadow-2xs"
               )}
             >
               {loading ? (
@@ -559,7 +645,7 @@ export default function AICommandBox() {
               ) : isAwaitingClarification ? (
                 <>
                   <Send className="w-3.5 h-3.5" />
-                  <span>Submit Answer</span>
+                  <span>Reply</span>
                 </>
               ) : (
                 <>
@@ -643,7 +729,7 @@ export default function AICommandBox() {
         </div>
       )}
 
-      {/* Loading Progress (Compact Step Display when no stream is in progress) */}
+      {/* Loading Progress (only before first message) */}
       {loading && !hasMessages && (
         <div className="space-y-2">
           {reattached && (
