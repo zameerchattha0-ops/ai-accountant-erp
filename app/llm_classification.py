@@ -92,13 +92,17 @@ _NATURE_ACCOUNT_TYPES: Dict[str, frozenset] = {
     "FIXED_ASSET": frozenset({"ASSET"}),
     "INTANGIBLE_ASSET": frozenset({"ASSET"}),
     "PREPAYMENT": frozenset({"ASSET"}),
+    "PREPAID_EXPENSE": frozenset({"ASSET"}),
     "DEPOSIT_ADVANCE": frozenset({"ASSET"}),
     "OPERATING_EXPENSE": frozenset({"EXPENSE"}),
     "CONSUMABLE": frozenset({"EXPENSE"}),
     "SERVICE": frozenset({"EXPENSE", "REVENUE"}),
     "REVENUE": frozenset({"REVENUE"}),
+    "OTHER_INCOME": frozenset({"REVENUE"}),
     "LIABILITY": frozenset({"LIABILITY"}),
     "EQUITY": frozenset({"EQUITY"}),
+    "OWNER_DRAWING": frozenset({"EQUITY"}),
+    "EQUITY_DRAWING": frozenset({"EQUITY"}),
     # OTHER is the deliberate escape hatch — any posting type allowed,
     # still subject to existence/activity/contra validation.
     "OTHER": frozenset({"ASSET", "EXPENSE", "REVENUE", "LIABILITY", "EQUITY"}),
@@ -621,6 +625,15 @@ def validate(
         confidence = "MEDIUM"
 
     if clarify:
+        # Never surface a declarative statement ("Utilities Expense (account 6131) —
+        # the account suggested by the classification hint.") verbatim as a question.
+        if "?" not in question and account is not None:
+            _ac_code = str(account.get("code") or "").strip()
+            _ac_name = str(account.get("name") or "").strip()
+            _code_lbl = f" (account {_ac_code})" if _ac_code else ""
+            question = f"Should I record this under {_ac_name}{_code_lbl}?"
+        elif "?" not in question and question:
+            question = f"Please confirm: {question.rstrip('.')} — should I proceed with this classification?"
         reason = question
         if options:
             reason += " Existing options: " + ", ".join(options) + "."

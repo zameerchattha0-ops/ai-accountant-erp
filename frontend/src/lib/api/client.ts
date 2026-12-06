@@ -766,6 +766,7 @@ export async function disposeFixedAsset(
     disposal_amount?: number;
     disposal_type?: string;
     transaction_date?: string;
+    gain_loss_account_id?: string;
   }
 ): Promise<{ item: FixedAsset }> {
   return fetchApi<{ item: FixedAsset }>(`/api/fixed-assets/${assetId}/dispose`, {

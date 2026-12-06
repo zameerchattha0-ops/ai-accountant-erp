@@ -259,6 +259,178 @@ async def _resolve_asset_by_reference(
     )
 
 
+_ACC_DEP_CATEGORY_RULES: tuple = (
+    ("computer", ("computer", "laptop", "desktop", "printer", "it equipment", "server", "scanner", "monitor", "ups")),
+    ("machinery", ("machinery", "machine", "cnc", "generator", "plant", "compressor", "forklift", "solar", "inverter", "boiler")),
+    ("vehicle", ("vehicle", "car", "van", "truck", "bike", "motorcycle", "toyota", "honda", "suzuki")),
+    ("furniture", ("furniture", "fixture", "chair", "table", "desk", "cabinet", "sofa", "cupboard")),
+    ("building", ("building", "warehouse", "land", "factory", "premises", "plot")),
+)
+
+_ACC_DEP_CATEGORY_NAMES: dict = {
+    "computer": "Accumulated Depreciation - Computer Equipment",
+    "machinery": "Accumulated Depreciation - Machinery & Equipment",
+    "vehicle": "Accumulated Depreciation - Vehicles",
+    "furniture": "Accumulated Depreciation - Furniture & Fixtures",
+    "building": "Accumulated Depreciation - Buildings",
+}
+
+
+def _asset_category_bucket(asset_name: Any, asset_account_name: Any = None) -> Optional[str]:
+    text = f"{asset_name or ''} {asset_account_name or ''}".lower()
+    for bucket, kws in _ACC_DEP_CATEGORY_RULES:
+        if any(k in text for k in kws):
+            return bucket
+    return None
+
+
+def _contra_bucket(contra_name: Any) -> Optional[str]:
+    low = str(contra_name or "").lower()
+    for bucket, kws in _ACC_DEP_CATEGORY_RULES:
+        if any(k in low for k in kws):
+            return bucket
+    if "equipment" in low and "computer" not in low:
+        return "machinery"
+    return None
+
+
+async def _resolve_accumulated_depreciation_account(
+    organization_id: uuid.UUID,
+    *,
+    asset_name: Any = None,
+    asset_account_name: Any = None,
+    explicit_id: Optional[uuid.UUID] = None,
+    stored_id: Optional[uuid.UUID] = None,
+) -> Optional[Dict[str, Any]]:
+    """Resolve Accumulated Depreciation contra ledger matching the asset's category."""
+    if explicit_id:
+        return await _resolve_gl_account(
+            organization_id,
+            account_type="ASSET",
+            keywords=("accumulated depreciation",),
+            explicit_id=explicit_id,
+        )
+
+    asset_bucket = _asset_category_bucket(asset_name, asset_account_name)
+
+    if stored_id:
+        stored_acct = await account_repo.get_account(organization_id, account_id=stored_id)
+        if stored_acct:
+            sb = _contra_bucket(stored_acct.get("name"))
+            # Reuse stored contra unless it belongs to a DIFFERENT specific PPE category
+            if sb is None or asset_bucket is None or sb == asset_bucket:
+                return stored_acct
+
+    accounts = await account_repo.get_chart_of_accounts(
+        organization_id, account_type="ASSET", limit=150
+    ) or []
+    contra_accounts = [
+        a for a in accounts
+        if "accumulated depreciation" in str(a.get("name") or "").lower()
+    ]
+    if not contra_accounts:
+        return None
+
+    # 1. Exact category match (e.g. Machinery contra for CNC Milling Machine)
+    if asset_bucket:
+        for a in contra_accounts:
+            if _contra_bucket(a.get("name")) == asset_bucket:
+                return a
+
+    # 2. Generic uncategorised "Accumulated Depreciation"
+    generic = [a for a in contra_accounts if _contra_bucket(a.get("name")) is None]
+    if generic:
+        return generic[0]
+
+    # 3. Only mismatched category sub-accounts exist (e.g. only Computer Equipment
+    #    contra for a Machinery asset). Provision a dedicated contra sub-account
+    #    under 1510 Property, Plant & Equipment when available.
+    target_name = (
+        _ACC_DEP_CATEGORY_NAMES.get(asset_bucket, "Accumulated Depreciation")
+        if asset_bucket
+        else "Accumulated Depreciation"
+    )
+    if hasattr(account_repo, "create_account") and hasattr(account_repo, "next_available_code"):
+        try:
+            parent = next(
+                (
+                    a for a in accounts
+                    if str(a.get("code") or "") == "1510"
+                    or "property, plant" in str(a.get("name") or "").lower()
+                ),
+                None,
+            )
+            parent_id = uuid.UUID(str(parent["id"])) if parent and parent.get("id") else None
+            # Prefer a 1510-xxx sub-code if siblings follow that convention
+            sub_siblings = [
+                str(a.get("code") or "") for a in accounts
+                if str(a.get("code") or "").startswith("1510-")
+            ]
+            if sub_siblings:
+                code = await account_repo.next_available_code(organization_id, "1510-006")
+            else:
+                code = await account_repo.next_available_code(organization_id, "1519")
+            return await account_repo.create_account(
+                organization_id=organization_id,
+                code=code,
+                name=target_name,
+                account_type="ASSET",
+                normal_balance="CREDIT",
+                parent_account_id=parent_id,
+                description=f"Contra-asset accumulated depreciation ledger ({target_name})",
+            )
+        except Exception as exc:  # noqa: BLE001 — fail open in mocked unit tests
+            log.warning("fixed_asset.auto_create_contra_failed", error=str(exc)[:160])
+
+    # Fallback only if single contra exists and auto-create is unavailable
+    return contra_accounts[0] if len(contra_accounts) == 1 else None
+
+
+async def _ensure_disposal_gain_loss_account(
+    organization_id: uuid.UUID,
+    *,
+    is_loss: bool,
+) -> Optional[Dict[str, Any]]:
+    """Find or create a Loss/Gain on Disposal account when absent in the chart."""
+    acc_type = "EXPENSE" if is_loss else "REVENUE"
+    if not hasattr(account_repo, "create_account") or not hasattr(account_repo, "next_available_code"):
+        return None
+    try:
+        chart = await account_repo.get_chart_of_accounts(
+            organization_id, account_type=acc_type, limit=150
+        ) or []
+        wanted_name = "Loss on Disposal of Assets" if is_loss else "Gain on Disposal of Assets"
+        for a in chart:
+            low = str(a.get("name") or "").lower()
+            if (is_loss and ("loss on disposal" in low or "asset loss" in low)) or (
+                not is_loss and ("gain on disposal" in low or "asset gain" in low)
+            ):
+                return a
+        parent = next(
+            (
+                a for a in chart
+                if (is_loss and str(a.get("code") or "") in ("6000", "6900") or "other expense" in str(a.get("name") or "").lower() or "operating expense" in str(a.get("name") or "").lower())
+                or (not is_loss and (str(a.get("code") or "") == "4900" or "other income" in str(a.get("name") or "").lower()))
+            ),
+            None,
+        )
+        parent_id = uuid.UUID(str(parent["id"])) if parent and parent.get("id") else None
+        req_code = "6910" if is_loss else "4910"
+        code = await account_repo.next_available_code(organization_id, req_code)
+        return await account_repo.create_account(
+            organization_id=organization_id,
+            code=code,
+            name=wanted_name,
+            account_type=acc_type,
+            normal_balance="DEBIT" if is_loss else "CREDIT",
+            parent_account_id=parent_id,
+            description=f"IAS 16 fixed-asset disposal {'loss' if is_loss else 'gain'} ledger",
+        )
+    except Exception as exc:  # noqa: BLE001 — fail open if chart insert not mocked
+        log.warning("fixed_asset.auto_create_disposal_gl_failed", error=str(exc)[:160])
+        return None
+
+
 async def _resolve_gl_account(
     organization_id: uuid.UUID,
     *,
@@ -548,10 +720,10 @@ async def register_asset(
         keywords=("depreciation",),
         explicit_id=depreciation_expense_account_id,
     )
-    acc_dep_account = await _resolve_gl_account(
+    acc_dep_account = await _resolve_accumulated_depreciation_account(
         organization_id,
-        account_type="ASSET",
-        keywords=("accumulated depreciation",),
+        asset_name=name,
+        asset_account_name=asset_account.get("name"),
         explicit_id=accumulated_depreciation_account_id,
     )
 
@@ -831,11 +1003,10 @@ async def register_asset_from_split_line(
         keywords=("depreciation",),
         explicit_id=None,
     )
-    acc_dep_account = await _resolve_gl_account(
+    acc_dep_account = await _resolve_accumulated_depreciation_account(
         organization_id,
-        account_type="ASSET",
-        keywords=("accumulated depreciation",),
-        explicit_id=None,
+        asset_name=name,
+        asset_account_name=asset_account.get("name") if asset_account else account_name,
     )
 
     # 3. Create asset row in fixed_assets
@@ -1053,16 +1224,22 @@ async def record_depreciation(
             )
         ),
     )
-    acc_dep_account = await _resolve_gl_account(
-        organization_id,
-        account_type="ASSET",
-        keywords=("accumulated depreciation",),
-        explicit_id=(
-            accumulated_depreciation_account_id
-            or (
-                uuid.UUID(asset["gl_accumulated_depreciation_account_id"])
-                if asset.get("gl_accumulated_depreciation_account_id") else None
+    asset_acct_row = None
+    if asset.get("gl_asset_account_id"):
+        try:
+            asset_acct_row = await account_repo.get_account(
+                organization_id, account_id=uuid.UUID(str(asset["gl_asset_account_id"]))
             )
+        except Exception:
+            asset_acct_row = None
+    acc_dep_account = await _resolve_accumulated_depreciation_account(
+        organization_id,
+        asset_name=asset.get("name"),
+        asset_account_name=asset_acct_row.get("name") if asset_acct_row else None,
+        explicit_id=accumulated_depreciation_account_id,
+        stored_id=(
+            uuid.UUID(asset["gl_accumulated_depreciation_account_id"])
+            if asset.get("gl_accumulated_depreciation_account_id") else None
         ),
     )
     if not dep_expense or not acc_dep_account:
@@ -1280,11 +1457,11 @@ async def dispose_asset(
         # Party sub-ledgers / current-asset accounts are never PPE ledgers.
         exclude_non_ppe=True,
     )
-    acc_dep_account = await _resolve_gl_account(
+    acc_dep_account = await _resolve_accumulated_depreciation_account(
         organization_id,
-        account_type="ASSET",
-        keywords=("accumulated depreciation",),
-        explicit_id=(
+        asset_name=asset.get("name"),
+        asset_account_name=asset_account.get("name") if asset_account else None,
+        stored_id=(
             uuid.UUID(asset["gl_accumulated_depreciation_account_id"])
             if asset.get("gl_accumulated_depreciation_account_id") else None
         ),
@@ -1326,6 +1503,10 @@ async def dispose_asset(
             keywords=("loss on disposal", "disposal", "gain", "loss"),
             explicit_id=gain_loss_account_id,
         )
+        if not loss_account and gain_loss_account_id is None:
+            loss_account = await _ensure_disposal_gain_loss_account(
+                organization_id, is_loss=True
+            )
         if not loss_account:
             raise ValueError(
                 "No 'loss on disposal' account exists in the chart of "
@@ -1351,6 +1532,10 @@ async def dispose_asset(
             keywords=("gain on disposal", "disposal", "gain"),
             explicit_id=gain_loss_account_id,
         )
+        if not gain_account and gain_loss_account_id is None:
+            gain_account = await _ensure_disposal_gain_loss_account(
+                organization_id, is_loss=False
+            )
         if not gain_account:
             raise ValueError(
                 "No 'gain on disposal' account exists in the chart of "

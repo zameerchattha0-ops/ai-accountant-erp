@@ -83,7 +83,8 @@ _ACCOUNT_SHAPES: Dict[str, Tuple[str, str, str, str]] = {
 
 def nature_for_intent(intent: str, entities: Optional[Dict[str, Any]] = None) -> str:
     """Best-effort economic nature for a gap proposal (explicit answer first)."""
-    explicit = str((entities or {}).get("transaction_nature") or "").upper()
+    ents = dict(entities or {})
+    explicit = str(ents.get("transaction_nature") or "").upper()
     if explicit in _ACCOUNT_SHAPES:
         return explicit
     intent = str(intent or "")
@@ -91,6 +92,11 @@ def nature_for_intent(intent: str, entities: Optional[Dict[str, Any]] = None) ->
         "register_fixed_asset", "dispose_fixed_asset", "record_asset_depreciation",
     )):
         return "FIXED_ASSET"
+    desc_low = " ".join(
+        str(ents.get(k) or "") for k in ("item_description", "description", "narration", "asset_name")
+    ).lower()
+    if any(k in desc_low for k in ("metal scrap", "scrap metal", "packaging waste", "scrap sale", "scrap & waste", "other income")):
+        return "OTHER_INCOME"
     if "sale" in intent or "invoice" in intent or "receipt" in intent:
         return "REVENUE"
     return "OPERATING_EXPENSE"
@@ -1210,10 +1216,42 @@ async def preflight_account_gaps(
 
     nature = nature_for_intent(intent, ents)
 
+    # Infer per-account-ref nature from compound journal lines when present so
+    # an income/credit line ("Scrap & Waste Sales") never gets FIXED_ASSET.
+    _ref_nature_hints: Dict[str, str] = {}
+    for _tc in tool_calls or ():
+        _args = getattr(_tc, "arguments", None) or {}
+        for _lkey in ("lines", "entries"):
+            _lines = _args.get(_lkey)
+            if not isinstance(_lines, list):
+                continue
+            for _ln in _lines:
+                if not isinstance(_ln, dict):
+                    continue
+                _lref = None
+                for _lk in ("account", "account_name", "account_code"):
+                    _lref = _ref_value(_ln.get(_lk))
+                    if _lref:
+                        break
+                if not _lref:
+                    continue
+                _cr = float(_ln.get("credit") or 0)
+                _dr = float(_ln.get("debit") or 0)
+                _rlow = _lref.lower()
+                if any(k in _rlow for k in ("other income", "scrap", "waste", "gain on disposal")):
+                    _ref_nature_hints[_lref.lower()] = "OTHER_INCOME"
+                elif (_cr > 0 and _dr == 0) or any(k in _rlow for k in ("sales", "revenue", "income", "service fee")):
+                    _ref_nature_hints[_lref.lower()] = "REVENUE"
+                elif any(k in _rlow for k in ("prepaid", "prepayment")):
+                    _ref_nature_hints[_lref.lower()] = "PREPAYMENT"
+                elif _dr > 0 and _cr == 0 and any(k in _rlow for k in ("expense", "rent", "utilit", "internet", "salary", "wages", "repair", "travel", "insurance", "welfare", "entertainment")):
+                    _ref_nature_hints[_lref.lower()] = "OPERATING_EXPENSE"
+
     # (a) explicit NAME references (args + journal lines) must exist
     for ref in collect_account_refs(tool_calls):
         if await account_exists(organization_id, ref) is None:
-            _add(gap_for_nature(ref, nature, "explicit_reference"))
+            ref_nature = _ref_nature_hints.get(ref.lower(), nature)
+            _add(gap_for_nature(ref, ref_nature, "explicit_reference"))
 
     if not include_nature_probes:
         return gaps

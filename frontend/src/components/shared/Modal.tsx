@@ -25,12 +25,17 @@ interface ModalProps {
 export default function Modal({ open, onClose, title, children, wide }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
 
-    // Focus the first meaningful control (or the panel itself).
+    // Focus the first meaningful control (or the panel itself) ONLY when opening,
+    // never on parent state updates that pass a fresh inline `onClose` callback.
     const focusFirst = () => {
       const panel = panelRef.current;
       if (!panel) return;
@@ -45,7 +50,7 @@ export default function Modal({ open, onClose, title, children, wide }: ModalPro
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== "Tab") return;
@@ -75,7 +80,7 @@ export default function Modal({ open, onClose, title, children, wide }: ModalPro
       document.removeEventListener("keydown", onKey);
       previouslyFocused?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

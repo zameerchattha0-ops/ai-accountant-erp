@@ -1,0 +1,452 @@
+"""Regression tests for 2026-12-06 stress-test bug fixes.
+
+Covers:
+1. Scrap sale classification -> OTHER_INCOME (REVENUE), no FIXED_ASSET / useful-life loop.
+2. OWNER_DRAWING answer routing -> Owner Capital compound journal, no Expense purpose picker loop.
+3. record_loan -> registered in FINANCIAL_WRITE_TOOLS, multi-slot parsing, deterministic builder.
+4. PTCL utility description preservation & 12-month prepaid insurance classification.
+5. Fixed Asset acquisition summary, lifecycle asset_name extraction (no useful-life re-ask),
+   category-matched Accumulated Depreciation resolution, and disposal loss auto-provisioning.
+"""
+from __future__ import annotations
+
+import uuid
+from types import SimpleNamespace
+
+import pytest
+
+
+ORG_ID = uuid.UUID("4f20f43c-bb3b-4747-abe1-02d9380884df")
+
+
+class TestScrapSaleNotFixedAsset:
+    def test_derive_nature_from_text_scrap_sale_is_other_income(self):
+        from app.reasoning import derive_nature_from_text
+
+        nature = derive_nature_from_text(
+            "record_sale",
+            "Sold metal scrap and damaged packaging waste for 15,000 cash today",
+        )
+        assert nature == "OTHER_INCOME"
+
+    @pytest.mark.asyncio
+    async def test_preflight_gap_for_scrap_sale_line_is_revenue_not_asset(self, monkeypatch):
+        from app.account_resolution import preflight_account_gaps
+        from app.models.schemas import ToolCall
+        from app.repositories import account_repository as a_repo
+
+        async def fake_search(org_id, *, query="", limit=25):
+            return []
+
+        monkeypatch.setattr(a_repo, "search_accounts", fake_search)
+
+        tc = ToolCall(
+            tool_name="create_compound_journal",
+            arguments={
+                "transaction_date": "2026-12-06",
+                "lines": [
+                    {"account": "Cash", "debit": 15000, "credit": 0},
+                    {"account": "Scrap & Waste Sales", "debit": 0, "credit": 15000},
+                ],
+            },
+        )
+        gaps = await preflight_account_gaps(
+            ORG_ID,
+            tool_calls=[tc],
+            entities={"item_description": "metal scrap and damaged packaging waste"},
+            intent="create_compound_journal",
+            message="Sold metal scrap and damaged packaging waste for 15,000 cash today",
+            include_nature_probes=False,
+        )
+        scrap_gap = next((g for g in gaps if "Scrap" in g.name), None)
+        assert scrap_gap is not None
+        assert scrap_gap.account_type == "REVENUE"
+
+    def test_clarification_answer_4900_other_income_not_an_asset_clears_fixed_asset(self):
+        from app.planner import plan
+
+        p = plan(
+            "Sold metal scrap and damaged packaging waste for 15,000 cash today",
+            clarification_history=[
+                {
+                    "question": (
+                        "This entry needs the 'Scrap & Waste Sales' ledger, but there is no "
+                        "'Scrap & Waste Sales' account in your chart of accounts. Should I create it "
+                        "(REVENUE — IFRS: other income)? If a suitable account already exists, name it instead."
+                    ),
+                    "answer": "Use existing 4900 - Other Income since scrap sale is income, not an asset",
+                    "field": "account_configuration",
+                }
+            ],
+        )
+        assert p.transaction_nature == "OTHER_INCOME"
+        assert p.extracted_entities.get("account_name") == "Other Income"
+        assert p.extracted_entities.get("account_code") == "4900"
+        assert "useful_life_years" not in (p.missing_fields or [])
+        assert "depreciation_method" not in (p.missing_fields or [])
+
+
+class TestOwnerDrawingRouting:
+    def test_owner_drawing_answer_never_reverts_to_expense_picker(self):
+        from app.planner import plan
+
+        p = plan(
+            "Owner withdrew 50,000 cash today for a personal family vacation",
+            clarification_history=[
+                {
+                    "question": (
+                        "You withdrew PKR 50,000 cash today for a personal family vacation — "
+                        "should this be recorded as an owner's drawing against Owner Capital "
+                        "(reducing your equity), not as a business expense?"
+                    ),
+                    "answer": "OWNER_DRAWING",
+                    "field": "resolution",
+                }
+            ],
+        )
+        assert p.transaction_nature == "OWNER_DRAWING"
+        assert p.intent == "create_compound_journal"
+        assert "transaction_purpose" not in (p.missing_fields or [])
+        assert "settlement_position" not in (p.missing_fields or [])
+
+    def test_build_compound_journal_for_owner_drawing(self):
+        from app.multi_item_disaggregator import build_compound_journal_from_entities
+
+        out = build_compound_journal_from_entities({
+            "transaction_nature": "OWNER_DRAWING",
+            "amount": 50000,
+            "payment_method": "CASH",
+            "transaction_date": "2026-12-06",
+            "description": "personal family vacation",
+        })
+        lines = out.get("lines") or []
+        assert len(lines) == 2
+        assert lines[0]["account_code"] == "3010"
+        assert lines[0]["debit"] == 50000.0
+        assert lines[1]["account_code"] == "1000"
+        assert lines[1]["credit"] == 50000.0
+
+
+class TestRecordLoanFixes:
+    def test_record_loan_is_in_financial_write_tools(self):
+        from app.agent_post_execution import plan_performs_no_financial_mutation
+        from app.idempotency import FINANCIAL_MUTATION_TOOLS, FINANCIAL_WRITE_TOOLS
+        from app.models.schemas import ToolCall
+
+        assert {"record_loan", "record_loan_repayment", "record_loan_restructure"}.issubset(
+            FINANCIAL_MUTATION_TOOLS
+        )
+        assert {"record_loan", "record_loan_repayment", "record_loan_restructure"}.issubset(
+            FINANCIAL_WRITE_TOOLS
+        )
+        assert (
+            plan_performs_no_financial_mutation(
+                intent="record_loan",
+                calls=[ToolCall(tool_name="record_loan", arguments={"principal": 500000})],
+            )
+            is False
+        )
+
+    def test_record_loan_multislot_and_loans_page_extraction(self):
+        from app.agent import _loan_tool_call_from_entities
+        from app.planner import plan
+
+        p = plan(
+            "Record a new borrowed loan. Narration: HBL Working Capital Loan. Lender: HBL Bank. "
+            "Amount: 1000000, loan date 2026-12-06, first repayment 2027-01-06, tenure 24 months, "
+            "frequency MONTHLY, interest 12% per year, method REDUCING.",
+            prefill_entities={"semantic_intent": "record_loan"},
+        )
+        ents = p.extracted_entities
+        assert ents.get("loan_direction") == "BORROWED"
+        assert ents.get("first_payment_date") == "2027-01-06"
+        assert ents.get("tenure_months") == 24
+        assert ents.get("frequency") == "MONTHLY"
+        assert ents.get("interest_rate") == 12.0
+        assert ents.get("interest_method") == "REDUCING"
+
+        tc = _loan_tool_call_from_entities(ents)
+        assert tc is not None
+        assert tc.tool_name == "record_loan"
+        assert tc.arguments["principal"] == 1000000.0
+        assert tc.arguments["first_payment_date"] == "2027-01-06"
+        assert tc.arguments["tenure_months"] == 24
+
+    def test_record_loan_multislot_comma_reply_merges_all_three(self):
+        from app.planner import plan
+
+        p = plan(
+            "Borrowed 500,000 from Meezan Bank today at 14% annual reducing interest",
+            prefill_entities={"semantic_intent": "record_loan"},
+            clarification_history=[
+                {
+                    "question": "Please provide first repayment date, tenure in months, and frequency.",
+                    "answer": "2027-01-06, 24, MONTHLY",
+                    "field": "first_payment_date",
+                }
+            ],
+        )
+        assert p.extracted_entities.get("first_payment_date") == "2027-01-06"
+        assert p.extracted_entities.get("tenure_months") == 24
+        assert p.extracted_entities.get("frequency") == "MONTHLY"
+
+
+class TestExpensePolish:
+    def test_ptcl_preserves_specific_item_description(self):
+        from app.planner import plan
+
+        p = plan(
+            "Paid 25,000 via bank transfer today to PTCL for monthly office internet bill",
+            prefill_entities={
+                "semantic_intent": "record_expense",
+                "item_description": "monthly office internet bill",
+                "supplier_name": "PTCL",
+            },
+        )
+        assert p.intent == "record_expense"
+        assert "Electricity / utilities" not in str(p.extracted_entities.get("description") or "")
+        assert "internet" in str(p.extracted_entities.get("description") or "").lower()
+
+    def test_twelve_month_insurance_defaults_to_prepaid_expense(self):
+        from app.planner import plan
+
+        p = plan(
+            "Paid 120,000 via bank transfer today to Jubilee Insurance "
+            "for a 12-month annual office insurance policy",
+            prefill_entities={
+                "semantic_intent": "record_expense",
+                "item_description": "12-month annual office insurance policy",
+                "supplier_name": "Jubilee Insurance",
+            },
+        )
+        assert p.intent == "record_expense"
+        assert p.transaction_nature == "PREPAID_EXPENSE"
+        assert p.extracted_entities.get("settlement_position") == "ACCRUAL_PREPAID"
+
+    def test_llm_classification_rewrites_declarative_clarification_to_question(self, monkeypatch):
+        from app import llm_classification as lc
+
+        candidates = lc.CandidateSet(
+            accounts=[
+                {
+                    "id": "b1000000-0000-0000-0000-000000006131",
+                    "code": "6131",
+                    "name": "Utilities Expense",
+                    "account_type": "EXPENSE",
+                    "normal_balance": "DEBIT",
+                }
+            ]
+        )
+        res = lc.validate(
+            {
+                "nature": "OPERATING_EXPENSE",
+                "account_id": "b1000000-0000-0000-0000-000000006131",
+                "fit": "EXACT",
+                "confidence": "HIGH",
+                "needs_clarification": True,
+                "question": "Utilities Expense (account 6131) — the account suggested by the classification hint.",
+            },
+            candidates=candidates,
+            entity="monthly office internet bill",
+        )
+        assert res is not None
+        assert res.requires_clarification is True
+        assert "?" in (res.clarification_reason or "")
+        assert "6131" in (res.clarification_reason or "")
+
+
+class TestFixedAssetFixes:
+    def test_purchase_via_bank_transfer_never_matches_record_bank_transfer(self):
+        from app.planner import plan
+
+        p = plan(
+            "Purchased a CNC Milling Machine for 500,000 via bank transfer today, "
+            "5 year useful life, 50,000 residual value"
+        )
+        assert p.intent != "record_bank_transfer"
+        assert p.intent in ("register_fixed_asset", "record_purchase", "record_cash_purchase")
+
+    def test_verified_summary_overrides_stale_bank_transfer_outcome(self):
+        from app.agent import _format_tool_verified_summary
+        from app.models.schemas import ToolResult
+
+        summary = _format_tool_verified_summary(
+            [
+                ToolResult(
+                    tool_name="register_fixed_asset",
+                    success=True,
+                    data={
+                        "asset": {
+                            "asset_code": "AST-000018",
+                            "name": "CNC Milling Machine",
+                            "purchase_cost": 500000.0,
+                            "useful_life_years": 5,
+                            "depreciation_method": "STRAIGHT_LINE",
+                        }
+                    },
+                )
+            ],
+            {"asset_name": "CNC Milling Machine", "purchase_cost": 500000.0},
+        )
+        assert summary is not None
+        assert "Fixed Asset Registered & Capitalized" in summary
+        assert "AST-000018" in summary
+        assert "Bank-to-bank transfer" not in summary
+
+    def test_lifecycle_intents_extract_asset_name_without_useful_life_reask(self):
+        from app.planner import plan
+
+        dep_plan = plan("Depreciate the CNC Milling Machine up to today")
+        assert dep_plan.intent == "record_asset_depreciation"
+        assert dep_plan.extracted_entities.get("asset_name") == "CNC Milling Machine"
+        assert "useful_life_years" not in (dep_plan.missing_fields or [])
+
+        disp_plan = plan("Sold the CNC Milling Machine for 380,000 cash today")
+        assert disp_plan.intent == "dispose_fixed_asset"
+        assert disp_plan.extracted_entities.get("asset_name") == "CNC Milling Machine"
+        assert "useful_life_years" not in (disp_plan.missing_fields or [])
+
+        imp_plan = plan("Record impairment loss of 40,000 on the CNC Milling Machine today due to physical damage")
+        assert imp_plan.intent == "record_asset_depreciation"
+        assert imp_plan.extracted_entities.get("asset_name") == "CNC Milling Machine"
+        assert "useful_life_years" not in (imp_plan.missing_fields or [])
+
+    @pytest.mark.asyncio
+    async def test_machinery_depreciation_avoids_computer_equipment_contra(self, monkeypatch):
+        from app.services import fixed_asset_service as fas
+
+        chart = [
+            {
+                "id": "a1000000-0000-0000-0000-000000000001",
+                "code": "1510",
+                "name": "Property, Plant & Equipment",
+                "account_type": "ASSET",
+            },
+            {
+                "id": "a1000000-0000-0000-0000-000000000005",
+                "code": "1510-005",
+                "name": "Accumulated Depreciation - Computer Equipment",
+                "account_type": "ASSET",
+            },
+        ]
+        created = []
+
+        async def fake_chart(org_id, *, account_type=None, limit=150, **kw):
+            return list(chart)
+
+        async def fake_next_code(org_id, req_code, **kw):
+            return "1510-006"
+
+        async def fake_create_account(**kw):
+            row = {
+                "id": "a1000000-0000-0000-0000-000000000006",
+                "code": kw["code"],
+                "name": kw["name"],
+                "account_type": kw["account_type"],
+            }
+            created.append(row)
+            return row
+
+        monkeypatch.setattr(fas.account_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(fas.account_repo, "next_available_code", fake_next_code)
+        monkeypatch.setattr(fas.account_repo, "create_account", fake_create_account)
+
+        acct = await fas._resolve_accumulated_depreciation_account(
+            ORG_ID,
+            asset_name="CNC Milling Machine",
+            asset_account_name="Property, Plant & Equipment",
+        )
+        assert acct is not None
+        assert acct["id"] != "a1000000-0000-0000-0000-000000000005"
+        assert "Machinery" in acct["name"]
+        assert len(created) == 1
+
+    @pytest.mark.asyncio
+    async def test_dispose_asset_auto_provisions_loss_on_disposal_account(self, monkeypatch):
+        from app.repositories import fixed_asset_repository as repo
+        from app.repositories import organization_repository as org_repo
+        from app.services import fixed_asset_service as fas
+
+        asset_acct = {"id": "a0000000-0000-0000-0000-000000000001", "code": "1510", "name": "Property, Plant & Equipment", "account_type": "ASSET"}
+        acc_dep_acct = {"id": "a0000000-0000-0000-0000-000000000002", "code": "1510-006", "name": "Accumulated Depreciation - Machinery & Equipment", "account_type": "ASSET"}
+        cash_acct = {"id": "a0000000-0000-0000-0000-000000000003", "code": "1000", "name": "Cash on Hand", "account_type": "ASSET"}
+        other_exp_parent = {"id": "a0000000-0000-0000-0000-000000000004", "code": "6000", "name": "Operating Expenses", "account_type": "EXPENSE"}
+        chart = [asset_acct, acc_dep_acct, cash_acct, other_exp_parent]
+        by_id = {a["id"]: a for a in chart}
+        created_accounts = []
+
+        async def fake_chart(org_id, *, account_type=None, limit=150, **kw):
+            if account_type:
+                return [a for a in chart if a["account_type"] == account_type]
+            return list(chart)
+
+        async def fake_get_account(org_id, *, account_id):
+            return by_id.get(str(account_id))
+
+        async def fake_next_code(org_id, req_code, **kw):
+            return req_code
+
+        async def fake_create_account(**kw):
+            row = {
+                "id": "a0000000-0000-0000-0000-000000000099",
+                "code": kw["code"],
+                "name": kw["name"],
+                "account_type": kw["account_type"],
+            }
+            created_accounts.append(row)
+            return row
+
+        async def fake_get_asset(org_id, *, asset_id):
+            return {
+                "id": str(uuid.uuid4()),
+                "name": "CNC Milling Machine",
+                "purchase_cost": 500000.0,
+                "accumulated_depreciation": 7500.0,
+                "book_value": 492500.0,
+                "status": "ACTIVE",
+                "gl_asset_account_id": asset_acct["id"],
+                "gl_accumulated_depreciation_account_id": acc_dep_acct["id"],
+            }
+
+        posted_journals = []
+
+        async def fake_post_journal(*, organization_id, transaction_date, description, lines, source_type, source_id):
+            posted_journals.append({"description": description, "lines": lines, "source_type": source_type})
+            return {"entry": {"id": str(uuid.uuid4())}}
+
+        async def noop(*args, **kw):
+            return {"status": "SOLD"}
+
+        monkeypatch.setattr(fas.account_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(fas.account_repo, "get_account", fake_get_account)
+        monkeypatch.setattr(fas.account_repo, "next_available_code", fake_next_code)
+        monkeypatch.setattr(fas.account_repo, "create_account", fake_create_account)
+        async def fake_banks(org_id):
+            return []
+
+        monkeypatch.setattr(org_repo, "get_bank_accounts", fake_banks)
+        monkeypatch.setattr(repo, "get_asset", fake_get_asset)
+        monkeypatch.setattr(repo, "update_asset_by_id", noop)
+        monkeypatch.setattr(repo, "record_asset_transaction", noop)
+        monkeypatch.setattr(fas, "_post_journal", fake_post_journal)
+
+        result = await fas.dispose_asset(
+            ORG_ID,
+            asset_id=str(uuid.uuid4()),
+            disposal_amount=380000.0,
+            transaction_date="2026-12-06",
+            disposal_type="SALE",
+        )
+        assert result is not None
+        loss_acct = next(
+            (a for a in created_accounts if a["name"] == "Loss on Disposal of Assets"),
+            None,
+        )
+        assert loss_acct is not None
+        assert len(posted_journals) == 1
+        loss_line = next(
+            (ln for ln in posted_journals[0]["lines"] if ln["account_id"] == loss_acct["id"]),
+            None,
+        )
+        assert loss_line is not None
+        assert loss_line["debit"] == 112500.0

@@ -557,7 +557,14 @@ _INTENT_PATTERNS: List[tuple[str, list[str]]] = [
 
     ),
 
-    ("record_bank_transfer", [r"transfer.*bank", r"bank.*transfer", r"transfer.*from.*to.*account", r"move.*money.*from", r"transfer.*hbl\b", r"transfer.*meezan\b"]),
+    ("record_bank_transfer", [
+        r"(?<!via\s)(?<!by\s)(?<!through\s)\btransfer.*bank",
+        r"(?<!via\s)(?<!by\s)(?<!through\s)\bbank[\s-]+transfer",
+        r"transfer.*from.*to.*account",
+        r"move.*money.*from",
+        r"(?<!via\s)(?<!by\s)transfer.*hbl\b",
+        r"(?<!via\s)(?<!by\s)transfer.*meezan\b",
+    ]),
 
     ("create_bank_account", [r"add.*bank.*account", r"create.*bank.*account", r"new.*bank.*account", r"open.*bank.*account"]),
 
@@ -569,7 +576,7 @@ _INTENT_PATTERNS: List[tuple[str, list[str]]] = [
 
     ("dispose_fixed_asset", [r"dispos.*asset", r"sell.*(?:asset|machinery|vehicle|equipment|furniture)", r"sold.*(?:asset|machinery|vehicle|equipment|furniture)", r"write.?off.*asset", r"scrap.*asset"]),
 
-    ("record_asset_depreciation", [r"depreciat"]),
+    ("record_asset_depreciation", [r"depreciat", r"\bimpair(?:ment|ed)?\b"]),
 
     ("update_document_status", [
 
@@ -583,7 +590,7 @@ _INTENT_PATTERNS: List[tuple[str, list[str]]] = [
 
         r"fixed\s*asset", r"register.*asset", r"capitaliz.*asset", r"capitalis.*asset",
 
-        r"new.*(?:machinery|generator|delivery van|forklift)",
+        r"new.*(?:machinery|machine|generator|delivery van|forklift)",
 
     ]),
 
@@ -2067,26 +2074,31 @@ def plan(
     # asset name (currency/amount shapes are explicitly excluded).
 
     if intent in (
-
         "register_fixed_asset", "dispose_fixed_asset",
-
         "record_asset_depreciation",
-
-    ) and not entities.get("item_description"):
-
-        m = re.search(
-
-            r"(?:\bfor\b|\bof\b)\s+"
-
-            r"((?![Rr]s\b|PKR\b|₨|\d)[A-Za-z][\w&.-]*(?:\s+[\w&.-]+)*)\s*$",
-
-            msg, re.IGNORECASE,
-
-        )
-
-        if m:
-
-            entities["asset_name"] = m.group(1).strip()
+    ) and not entities.get("asset_name"):
+        if entities.get("item_description") and intent == "register_fixed_asset":
+            entities["asset_name"] = str(entities["item_description"]).strip()
+        else:
+            m_asset = (
+                re.search(
+                    r"(?:\bdepreciate|\bsell|\bsold|\bdispose(?:\s+of)?|\bdisposing(?:\s+of)?|\bwrite[- ]?off|\bimpairment(?:\s+loss)?(?:\s+of\s+[^a-zA-Z]*[\d,]+(?:\.\d+)?)?\s+on|\bon)\s+(?:the\s+)?((?![Rr]s\b|PKR\b|₨|\d)[A-Za-z][\w&.-]*(?:\s+(?!for\b|up\s+to\b|from\b|due\b|today\b|yesterday\b|dated\b|in\b|via\b|by\b|on\b)[\w&.-]+)*)",
+                    msg,
+                    re.IGNORECASE,
+                )
+                or re.search(
+                    r"(?:\bfor\b|\bof\b)\s+"
+                    r"((?![Rr]s\b|PKR\b|₨|\d)[A-Za-z][\w&.-]*(?:\s+[\w&.-]+)*)\s*$",
+                    msg,
+                    re.IGNORECASE,
+                )
+            )
+            if m_asset:
+                cand_asset = m_asset.group(1).strip(" .,:;")
+                if cand_asset and cand_asset.lower() not in ("asset", "fixed asset", "machinery", "equipment"):
+                    entities["asset_name"] = cand_asset
+                elif cand_asset and not entities.get("item_description"):
+                    entities["asset_name"] = cand_asset
 
     # Project setup: the name after "called"/"named" IS the project name
 
@@ -2371,6 +2383,31 @@ def plan(
 
             entities["frequency"] = "ANNUALLY" if _fq.startswith("YEAR") else _fq
 
+        _ld = re.search(
+            r"\bloan\s+date\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})",
+            msg, re.IGNORECASE,
+        )
+        if _ld and not entities.get("transaction_date"):
+            _dp = parse_transaction_date(_ld.group(1))
+            if _dp.ok:
+                entities["transaction_date"] = _dp.iso_date
+                entities["loan_date"] = _dp.iso_date
+
+        _lr = re.search(r"\b(?:interest(?:\s+rate)?\s*(?:of|is|at|:)?|at)\s*(\d+(?:\.\d+)?)\s*%", msg, re.IGNORECASE)
+        if _lr and entities.get("interest_rate") is None:
+            try:
+                entities["interest_rate"] = float(_lr.group(1))
+            except ValueError:
+                pass
+
+        _lmet = re.search(r"\b(?:method\s*:?\s*|annual\s+)(reducing|flat)\b|\b(reducing|flat)\s+(?:balance|interest)\b", msg, re.IGNORECASE)
+        if _lmet and not entities.get("interest_method"):
+            entities["interest_method"] = (_lmet.group(1) or _lmet.group(2)).upper()
+
+        _lpurp = re.search(r"\bpurpose\s*:\s*([^.\n]+)", msg, re.IGNORECASE)
+        if _lpurp and not entities.get("purpose"):
+            entities["purpose"] = _lpurp.group(1).strip()
+
         # Direction from the USER'S OWN WORDS (page: "borrowed loan" /
 
         # "loan given"; chat: "borrow loan", "we lent").  Never guessed when
@@ -2491,6 +2528,10 @@ def plan(
 
         if (intent in ("unknown", None, "") or not intent) and entities.get("intent"):
             intent = str(entities["intent"])
+        if str(entities.get("transaction_nature") or "").upper() in ("OWNER_DRAWING", "EQUITY_DRAWING") and intent in ("record_expense", "record_payment", "unknown", None, ""):
+            intent = "create_compound_journal"
+        if str(entities.get("transaction_nature") or "").upper() == "OTHER_INCOME" and intent in ("dispose_fixed_asset", "register_fixed_asset"):
+            intent = "create_compound_journal"
 
         if intent in ("record_purchase", "record_sale") and entities.get("payment_method"):
 
@@ -2902,6 +2943,23 @@ def plan(
     purpose_now = entities.get("transaction_purpose")
 
     if (
+        intent == "record_expense"
+        and not entities.get("transaction_nature")
+        and purpose_now in ("INSURANCE", "RENT", "SOFTWARE_SUBSCRIPTION", None)
+        and re.search(
+            r"\b(?:12[- ]?months?|annual(?:ly)?|prepaid|prepay|for\s+(?:the\s+)?(?:whole|entire|full)\s+year|for\s+(?:1|one)\s+year)\b",
+            msg,
+            re.IGNORECASE,
+        )
+        and not re.search(r"\bmonthly\b", msg, re.IGNORECASE)
+    ):
+        entities["transaction_nature"] = "PREPAID_EXPENSE"
+        entities["settlement_position"] = "ACCRUAL_PREPAID"
+        entities.setdefault("account_name", "Prepaid Expenses")
+        if not nature_source:
+            nature_source = "TEXT_INFERENCE"
+
+    if (
 
         intent == "record_expense"
 
@@ -2947,25 +3005,28 @@ def plan(
 
     ):
 
-        try:
+        if entities.get("item_description") and str(entities["item_description"]).strip():
+            entities["description"] = str(entities["item_description"]).strip()
+        else:
+            try:
 
-            when = entities.get("transaction_date") or ""
+                when = entities.get("transaction_date") or ""
 
-            stamp = ""
+                stamp = ""
 
-            if when:
+                if when:
 
-                d = parse_transaction_date(str(when))
+                    d = parse_transaction_date(str(when))
 
-                if d.ok and d.date is not None:
+                    if d.ok and d.date is not None:
 
-                    stamp = f" — {d.date.strftime('%B %Y')}"
+                        stamp = f" — {d.date.strftime('%B %Y')}"
 
-            entities["description"] = f"{purpose_label(purpose_now)}{stamp}"
+                entities["description"] = f"{purpose_label(purpose_now)}{stamp}"
 
-        except Exception:  # noqa: BLE001 — autofill must never break planning
+            except Exception:  # noqa: BLE001 — autofill must never break planning
 
-            entities["description"] = purpose_label(purpose_now)
+                entities["description"] = purpose_label(purpose_now)
 
     # 3b. ITEM INTAKE ROUTING — the payment TREATMENT decides the
 
@@ -3169,17 +3230,28 @@ def plan(
 
     # loss journal), with the named item becoming the asset reference.
 
-    if entities.get("transaction_nature") == "ASSET_DISPOSAL" and intent in (
-
-        "record_sale", "record_cash_sale", "record_credit_sale", "create_invoice",
-
+    # a sale answered FIXED ASSET DISPOSAL is never a
+    # revenue sale - it re-routes to the asset-disposal lifecycle (gain/
+    # loss journal), with the named item becoming the asset reference.
+    if (
+        entities.get("transaction_nature") == "ASSET_DISPOSAL"
+        and entities.get("transaction_nature") != "OTHER_INCOME"
+        and not any(k in msg_lower for k in ("metal scrap", "scrap metal", "packaging waste", "scrap waste", "not an asset"))
+        and intent in (
+            "record_sale", "record_cash_sale", "record_credit_sale", "create_invoice",
+        )
     ):
-
         intent = "dispose_fixed_asset"
-
         if not entities.get("asset_name") and entities.get("item_description"):
-
             entities["asset_name"] = entities["item_description"]
+
+    # Scrap / waste commercial sale or explicit OTHER_INCOME reversal from an
+    # earlier misclassification must stay on create_compound_journal / revenue,
+    # never fixed-asset acquisition or disposal.
+    if str(entities.get("transaction_nature") or "").upper() == "OTHER_INCOME" and intent in (
+        "dispose_fixed_asset", "register_fixed_asset",
+    ):
+        intent = "create_compound_journal"
 
     # 3c. WORK STREAM A - MANDATORY TRANSACTION-DATE PROTOCOL: validate the
 
@@ -4087,7 +4159,11 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
 
     if intent == "record_expense":
 
-        if not entities.get("transaction_purpose"):
+        if (
+            not entities.get("transaction_purpose")
+            and str(entities.get("transaction_nature") or "").upper()
+            not in ("OWNER_DRAWING", "EQUITY_DRAWING", "PREPAID_EXPENSE", "PREPAYMENT")
+        ):
 
             missing.append("transaction_purpose")
 
@@ -4301,12 +4377,16 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
         missing.append("payment_type")
 
     if intent in ("create_compound_journal", "split_transaction", "compound_journal"):
-        has_fa_line = any(
-            str(li.get("nature") or "").upper() == "FIXED_ASSET"
-            or "IAS 16" in str(li.get("ifrs_standard") or "").upper()
-            or any(k in str(li.get("description") or "").lower() for k in ("laptop", "computer", "vehicle", "furniture", "machinery", "equipment"))
-            for li in (entities.get("line_items") or [])
-            if isinstance(li, dict)
+        _nat_comp = str(entities.get("transaction_nature") or "").upper()
+        has_fa_line = (
+            _nat_comp not in ("OTHER_INCOME", "OWNER_DRAWING", "EQUITY_DRAWING", "OPERATING_EXPENSE", "PREPAID_EXPENSE")
+            and any(
+                str(li.get("nature") or "").upper() == "FIXED_ASSET"
+                or "IAS 16" in str(li.get("ifrs_standard") or "").upper()
+                or any(k in str(li.get("description") or "").lower() for k in ("laptop", "computer", "vehicle", "furniture", "machinery", "equipment"))
+                for li in (entities.get("line_items") or [])
+                if isinstance(li, dict)
+            )
         )
         if has_fa_line and not entities.get("useful_life_years"):
             missing.append("useful_life_years")
@@ -5442,6 +5522,69 @@ def _merge_clarification_answers(
 
                 field_tag = req_info.strip()
 
+        # OWNER DRAWING confirmation ("Yes — Owner's Drawing" / "OWNER_DRAWING")
+        # and multi-slot loan contract answers MUST run BEFORE single-field
+        # field_tag routing, otherwise `field_tag="first_payment_date"` consumes
+        # only the date from "2027-01-06, 24, MONTHLY" and drops tenure/frequency.
+        _ans_low = answer.lower().strip(" .)'\"")
+        if (
+            answer.strip().upper() in ("OWNER_DRAWING", "EQUITY_DRAWING")
+            or any(k in _ans_low for k in ("owner's drawing", "owner drawing", "drawings against owner"))
+            or (
+                _ans_low.startswith(("yes", "y", "confirm"))
+                and any(k in question for k in ("owner's drawing", "owner drawing", "owner capital"))
+            )
+        ):
+            merged["transaction_nature"] = "OWNER_DRAWING"
+            merged["intent"] = "create_compound_journal"
+            continue
+
+        if (
+            intent == "record_loan"
+            or field_tag in ("first_payment_date", "tenure_months", "frequency", "loan_direction")
+            or any(k in question for k in ("first repayment", "tenure", "how many months", "how often are the repayments"))
+        ):
+            _loan_parts = [p.strip() for p in re.split(r"[,;\n]+", answer) if p.strip()]
+            if len(_loan_parts) >= 2 or not field_tag:
+                _matched_any_loan = False
+                for _lp in (_loan_parts if len(_loan_parts) >= 2 else [answer.strip()]):
+                    _lp_low = _lp.lower().strip(" .)'\"")
+                    if "borrow" in _lp_low and not merged.get("loan_direction"):
+                        merged["loan_direction"] = "BORROWED"
+                        _matched_any_loan = True
+                        continue
+                    if any(k in _lp_low for k in ("lend", "lent", "given", "give")) and not merged.get("loan_direction"):
+                        merged["loan_direction"] = "GIVEN"
+                        _matched_any_loan = True
+                        continue
+                    _ld_p = parse_transaction_date(_lp)
+                    if not _ld_p.ok:
+                        _ld_r = resolve_relative_date_text(_lp)
+                        _ld_p = _ld_r if _ld_r is not None else _ld_p
+                    if _ld_p.ok and not merged.get("first_payment_date"):
+                        merged["first_payment_date"] = _ld_p.iso_date
+                        _matched_any_loan = True
+                        continue
+                    _m_ten = re.fullmatch(r"(\d{1,3})(?:\s*months?)?", _lp_low)
+                    if _m_ten and 1 <= int(_m_ten.group(1)) <= 600 and not merged.get("tenure_months"):
+                        merged["tenure_months"] = int(_m_ten.group(1))
+                        _matched_any_loan = True
+                        continue
+                    _fq_p = _lp_low.replace("-", "_").replace(" ", "_")
+                    if _fq_p.startswith("year"):
+                        _fq_p = "annually"
+                    _hit_freq = False
+                    for _canon in ("monthly", "quarterly", "semi_annual", "annually", "custom"):
+                        if _fq_p.startswith(_canon):
+                            merged["frequency"] = _canon.upper()
+                            _matched_any_loan = True
+                            _hit_freq = True
+                            break
+                    if _hit_freq:
+                        continue
+                if _matched_any_loan:
+                    continue
+
         if field_tag and _merge_field_answer(
 
             merged, field_tag, raw_answer if raw_answer is not None else answer, intent=intent
@@ -5844,15 +5987,28 @@ def _merge_clarification_answers(
 
             else:
 
-                named = re.sub(
+                _m_code_acct = re.match(
+                    r"^(?:yes,?\s*)?(?:use|pick|post(?:\s+it)?\s+to|record\s+(?:in|to))?\s*(?:the\s+)?(?:existing\s+)?(\d{4}(?:-\d{3,4})?)\s*[-–:]\s*([A-Za-z0-9 &/()-]+?)(?:\s+(?:since|because|as|for)\b|[.,;]|$)",
+                    answer.strip(),
+                    re.IGNORECASE,
+                )
+                if _m_code_acct:
+                    merged["account_code"] = _m_code_acct.group(1).strip()
+                    merged["account_name"] = _m_code_acct.group(2).strip()
+                else:
+                    named = re.sub(
+                        r"^(no|n|use|pick|existing)\b[,.:;! ]*", "", low
+                    ).strip()
+                    if named and "existing account" not in named:
+                        merged["account_name"] = named
 
-                    r"^(no|n|use|pick|existing)\b[,.:;! ]*", "", low
-
-                ).strip()
-
-                if named and "existing account" not in named:
-
-                    merged["account_name"] = named
+                if any(k in low for k in ("not an asset", "scrap sale is income", "other income")):
+                    merged["transaction_nature"] = "OTHER_INCOME"
+                    if merged.get("intent") in ("dispose_fixed_asset", "register_fixed_asset"):
+                        merged["intent"] = "create_compound_journal"
+                elif any(k in low for k in ("prepayment", "prepaid")):
+                    merged["transaction_nature"] = "PREPAID_EXPENSE"
+                    merged["settlement_position"] = "ACCRUAL_PREPAID"
 
             continue
 
@@ -6846,11 +7002,23 @@ def _merge_field_answer(
             "STOCK": "INVENTORY",
             "RESALE": "INVENTORY",
             "MERCHANDISE": "INVENTORY",
+            "OWNERS_DRAWING": "OWNER_DRAWING",
+            "OWNER_DRAWINGS": "OWNER_DRAWING",
+            "EQUITY_DRAWING": "OWNER_DRAWING",
+            "DRAWING": "OWNER_DRAWING",
+            "DRAWINGS": "OWNER_DRAWING",
         }
 
-        candidate = low.replace(" ", "_").upper()
+        if any(k in low for k in ("not an asset", "other income", "scrap sale is income")):
+            merged["transaction_nature"] = "OTHER_INCOME"
+            return True
+
+        candidate = low.replace(" ", "_").replace("'", "").upper()
         if candidate not in _allowed and _SYNONYMS.get(candidate) in _allowed:
             candidate = _SYNONYMS[candidate]
+        elif _SYNONYMS.get(candidate) in ("OWNER_DRAWING",) or candidate == "OWNER_DRAWING":
+            merged["transaction_nature"] = "OWNER_DRAWING"
+            return True
 
         if candidate in _allowed:
 

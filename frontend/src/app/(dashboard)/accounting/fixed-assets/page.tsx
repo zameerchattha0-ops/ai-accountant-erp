@@ -119,6 +119,7 @@ export default function FixedAssetsPage() {
     transaction_date: today(),
     disposal_type: "DISPOSAL",
     disposal_amount: "",
+    gain_loss_account_id: "",
   });
 
   // Configuration the FORMS need: chart of accounts (GL pickers + preflight),
@@ -523,6 +524,7 @@ export default function FixedAssetsPage() {
       transaction_date: today(),
       disposal_type: "DISPOSAL",
       disposal_amount: "",
+      gain_loss_account_id: "",
     });
     setDisposeTarget(asset);
   };
@@ -538,6 +540,7 @@ export default function FixedAssetsPage() {
         disposal_amount: disposeForm.disposal_amount
           ? Number(disposeForm.disposal_amount)
           : 0,
+        gain_loss_account_id: disposeForm.gain_loss_account_id || undefined,
       });
       setDisposeTarget(null);
       await load();
@@ -1244,6 +1247,30 @@ export default function FixedAssetsPage() {
                   : "0 — nothing received"
               }
             />
+          </div>
+          <div>
+            <label className="text-xs font-medium text-text-secondary">
+              Gain / loss account (optional)
+            </label>
+            <select
+              className={`${inputCls} mt-1.5`}
+              value={disposeForm.gain_loss_account_id}
+              onChange={(e) =>
+                setDisposeForm({
+                  ...disposeForm,
+                  gain_loss_account_id: e.target.value,
+                })
+              }
+            >
+              <option value="">Automatic (auto-resolve / create Loss or Gain on Disposal)</option>
+              {accounts
+                .filter((a) => a.account_type === "EXPENSE" || a.account_type === "REVENUE")
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.code ? `${a.code} — ${a.name}` : a.name}
+                  </option>
+                ))}
+            </select>
           </div>
           {formError && <p className="text-xs text-error-600">{formError}</p>}
           <div className="flex justify-end gap-2 pt-1">

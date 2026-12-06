@@ -2117,6 +2117,20 @@ async def dispose_fixed_asset_endpoint(
             status_code=409, detail="Disposal proceeds must be a number."
         )
 
+    _gl_raw = str(payload.get("gain_loss_account_id") or "").strip()
+    _proc_raw = str(payload.get("proceeds_account_id") or "").strip()
+    _extra: Dict[str, Any] = {}
+    if _gl_raw:
+        try:
+            _extra["gain_loss_account_id"] = uuid.UUID(_gl_raw)
+        except ValueError:
+            raise HTTPException(status_code=409, detail="Invalid gain/loss account id.")
+    if _proc_raw:
+        try:
+            _extra["proceeds_account_id"] = uuid.UUID(_proc_raw)
+        except ValueError:
+            raise HTTPException(status_code=409, detail="Invalid proceeds account id.")
+
     try:
         item = await fixed_asset_service.dispose_asset(
             auth.organization_id,
@@ -2124,6 +2138,7 @@ async def dispose_fixed_asset_endpoint(
             disposal_amount=proceeds,
             transaction_date=payload.get("transaction_date"),
             disposal_type=str(payload.get("disposal_type") or "DISPOSAL").upper(),
+            **_extra,
         )
     except ValueError as exc:
         raise _catalogue_error("fixed_assets", exc)

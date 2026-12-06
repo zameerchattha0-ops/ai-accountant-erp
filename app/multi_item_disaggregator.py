@@ -572,24 +572,84 @@ def build_compound_journal_from_entities(entities: Dict[str, Any]) -> Dict[str, 
                 account_name=ri.get("account_name") or def_name,
             ))
 
-    pm_comp = str(entities.get("payment_method") or entities.get("payment_channel") or "BANK").upper()
     sum_lines = round(sum(it.amount for it in d_items), 2)
     try:
         total_amt = float(str(entities.get("amount") or sum_lines).replace(",", "").strip())
     except (ValueError, TypeError):
         total_amt = sum_lines
-    if total_amt <= 0 or abs(total_amt - sum_lines) > 0.01:
-        total_amt = sum_lines if sum_lines > 0 else total_amt
+    if sum_lines > 0 and (total_amt <= 0 or abs(total_amt - sum_lines) > 0.01):
+        total_amt = sum_lines
+
+    pm_comp = str(entities.get("payment_method") or entities.get("payment_channel") or "CASH").upper()
+    resolved_pm = "BANK_TRANSFER" if ("BANK" in pm_comp or "TRANSFER" in pm_comp) else "CASH"
+    iso_dt = coerce_iso_date(entities.get("transaction_date") or entities.get("date"))
+    cash_acct_name = (
+        str(entities.get("bank_name") or "Bank").strip()
+        if resolved_pm == "BANK_TRANSFER"
+        else "Cash"
+    )
+
+    nat_upper = str(entities.get("transaction_nature") or "").upper()
+    if not d_items and total_amt > 0 and nat_upper in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+        acct_code = str(entities.get("account_code") or "3010").strip()
+        acct_name = str(entities.get("account_name") or "Owner Capital").strip()
+        desc_text = str(entities.get("item_description") or entities.get("description") or "Owner personal withdrawal (Drawings)").strip()
+        return {
+            "transaction_date": iso_dt,
+            "narration": f"Owner's Drawing: {desc_text}",
+            "lines": [
+                {
+                    "account_code": acct_code,
+                    "account_name": acct_name,
+                    "debit": round(total_amt, 2),
+                    "credit": 0.0,
+                    "description": desc_text,
+                    "nature": "EQUITY",
+                },
+                {
+                    "account_code": "1010" if resolved_pm == "BANK_TRANSFER" else "1000",
+                    "account_name": cash_acct_name,
+                    "debit": 0.0,
+                    "credit": round(total_amt, 2),
+                    "description": f"Withdrawal paid via {cash_acct_name}",
+                },
+            ],
+        }
+
+    if not d_items and total_amt > 0 and nat_upper == "OTHER_INCOME":
+        acct_code = str(entities.get("account_code") or "4900").strip()
+        acct_name = str(entities.get("account_name") or "Other Income").strip()
+        desc_text = str(entities.get("item_description") or entities.get("description") or "Other income / scrap sale").strip()
+        return {
+            "transaction_date": iso_dt,
+            "narration": f"Other Income: {desc_text}",
+            "lines": [
+                {
+                    "account_code": "1010" if resolved_pm == "BANK_TRANSFER" else "1000",
+                    "account_name": cash_acct_name,
+                    "debit": round(total_amt, 2),
+                    "credit": 0.0,
+                    "description": f"Proceeds received in {cash_acct_name}",
+                },
+                {
+                    "account_code": acct_code,
+                    "account_name": acct_name,
+                    "debit": 0.0,
+                    "credit": round(total_amt, 2),
+                    "description": desc_text,
+                    "nature": "OTHER_INCOME",
+                },
+            ],
+        }
 
     comp_res = MultiItemDisaggregationResult(
         line_items=d_items,
         total_amount=total_amt,
-        payment_method="BANK_TRANSFER" if ("BANK" in pm_comp or "TRANSFER" in pm_comp) else "CASH",
+        payment_method=resolved_pm,
         bank_name=entities.get("bank_name"),
         sum_line_amounts=sum_lines,
         is_balanced=abs(total_amt - sum_lines) < 0.01,
     )
-    iso_dt = coerce_iso_date(entities.get("transaction_date") or entities.get("date"))
     item_labels = ", ".join(
         format_item_with_quantity(it.description, it.quantity) for it in d_items[:3]
     )
@@ -634,7 +694,9 @@ async def resolve_compound_lines_to_org_coa(
                 exp_type = "ASSET"
             elif row_code.startswith("2"):
                 exp_type = "LIABILITY"
-            elif row_code.startswith("4"):
+            elif nat == "EQUITY" or row_code.startswith("3"):
+                exp_type = "EQUITY"
+            elif nat in ("REVENUE", "OTHER_INCOME") or row_code.startswith("4"):
                 exp_type = "REVENUE"
 
             is_settlement_leg = row_code in ("1010", "1020") and float(copy_row.get("credit") or 0) > 0

@@ -234,8 +234,9 @@ _NATURE_MATRIX: Dict[str, Dict[str, Any]] = {
             {"value": "d", "label": "Other income"},
         ),
         "keywords": (
-            (r"disposal|disposed|write.?off|scrap|asset", "ASSET_DISPOSAL"),
-            (r"other\s*income|income", "OTHER_INCOME"),
+            (r"metal\s*scrap|scrap\s*(?:metal|waste|sale|material)|packaging\s*waste|waste\s*(?:sale|sold)|other\s*income", "OTHER_INCOME"),
+            (r"disposal|disposed|write.?off|scrapped|scrap\s+(?:the\s+)?(?:asset|machine|machinery|vehicle|equipment|furniture)|\basset\b", "ASSET_DISPOSAL"),
+            (r"income", "OTHER_INCOME"),
             (r"good|stock|product|item", "GOODS"),
             (r"service", "SERVICE"),
         ),

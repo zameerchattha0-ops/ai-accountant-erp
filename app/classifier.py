@@ -40,13 +40,19 @@ OPERATING_EXPENSE = "OPERATING_EXPENSE"
 SERVICE = "SERVICE"
 CONSUMABLE = "CONSUMABLE"
 PREPAYMENT = "PREPAYMENT"
+PREPAID_EXPENSE = "PREPAID_EXPENSE"
 DEPOSIT_ADVANCE = "DEPOSIT_ADVANCE"
 INTANGIBLE_ASSET = "INTANGIBLE_ASSET"
+REVENUE = "REVENUE"
+OTHER_INCOME = "OTHER_INCOME"
+OWNER_DRAWING = "OWNER_DRAWING"
+EQUITY_DRAWING = "EQUITY_DRAWING"
 OTHER = "OTHER"
 
 NATURES = {
     INVENTORY, FIXED_ASSET, OPERATING_EXPENSE, SERVICE, CONSUMABLE,
-    PREPAYMENT, DEPOSIT_ADVANCE, INTANGIBLE_ASSET, OTHER,
+    PREPAYMENT, PREPAID_EXPENSE, DEPOSIT_ADVANCE, INTANGIBLE_ASSET,
+    REVENUE, OTHER_INCOME, OWNER_DRAWING, EQUITY_DRAWING, OTHER,
 }
 
 _SALE_INTENTS = frozenset({
@@ -960,9 +966,13 @@ async def classify_transaction(
     explicit = entities.get("transaction_nature")
     if explicit:
         nature = str(explicit).upper()
-        if intent in _SALE_INTENTS and nature not in (INVENTORY, SERVICE, "REVENUE"):
+        if intent in _SALE_INTENTS and nature not in (INVENTORY, SERVICE, "REVENUE", "OTHER_INCOME", "ASSET_DISPOSAL"):
             explicit = None
             nature = None
+        elif nature == "PREPAID_EXPENSE":
+            nature = PREPAYMENT
+        elif nature == "ASSET_DISPOSAL":
+            nature = FIXED_ASSET
         elif nature not in NATURES:
             nature = FIXED_ASSET if "ASSET" in nature else OPERATING_EXPENSE
         # RC-4a (production 2026-09-24, "3 computers" incident): the plan

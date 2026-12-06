@@ -170,6 +170,9 @@ _FAST_PATH_INTENTS = {
     "record_credit_sale",       # R4.7: resolved credit sale -> invoice
 
     "register_fixed_asset",     # R5: resolved fixed-asset acquisition
+    "dispose_fixed_asset",      # resolved fixed-asset disposal
+    "record_asset_depreciation",# resolved fixed-asset depreciation
+    "record_loan",              # resolved loan registration
 
     "create_compound_journal",  # Phase 4A: multi-item compound journal fast path
 
@@ -2169,6 +2172,161 @@ def _transfer_fast_path_call(
 
 
 
+def _loan_tool_call_from_entities(entities: Dict[str, Any]) -> Optional[ToolCall]:
+    """Build ``record_loan`` deterministically once required contract fields are resolved."""
+    direction = str(
+        entities.get("loan_direction") or entities.get("direction") or ""
+    ).strip().upper()
+    if direction not in ("BORROWED", "GIVEN"):
+        return None
+    counterparty = str(
+        entities.get("counterparty")
+        or entities.get("supplier_name")
+        or entities.get("customer_name")
+        or ""
+    ).strip()
+    if not counterparty:
+        return None
+    try:
+        principal = float(
+            entities.get("principal")
+            or entities.get("amount")
+            or entities.get("total")
+            or 0.0
+        )
+    except (TypeError, ValueError):
+        principal = 0.0
+    if principal <= 0:
+        return None
+    first_pmt = str(entities.get("first_payment_date") or "").strip()
+    if not first_pmt:
+        return None
+    try:
+        tenure = int(float(str(entities.get("tenure_months") or 0)))
+    except (TypeError, ValueError):
+        tenure = 0
+    if tenure < 1:
+        return None
+    loan_date = str(
+        entities.get("loan_date")
+        or entities.get("transaction_date")
+        or entities.get("date")
+        or date.today().isoformat()
+    )[:10]
+    freq = str(entities.get("frequency") or "MONTHLY").strip().upper()
+    purpose = str(entities.get("purpose") or "").strip()
+    narration = str(entities.get("narration") or "").strip()
+    if not narration:
+        dir_lbl = "From" if direction == "BORROWED" else "To"
+        narration = (
+            f"Loan {dir_lbl} {counterparty} - {purpose} ({loan_date[:7]})"
+            if purpose
+            else f"Loan - {counterparty} ({loan_date})"
+        )
+    loan_args: Dict[str, Any] = {
+        "direction": direction,
+        "narration": narration,
+        "counterparty": counterparty,
+        "principal": principal,
+        "loan_date": loan_date,
+        "first_payment_date": first_pmt,
+        "tenure_months": tenure,
+        "frequency": freq,
+        "interest_rate": float(entities.get("interest_rate") or 0.0),
+        "interest_method": str(entities.get("interest_method") or "REDUCING").strip().upper(),
+    }
+    if purpose:
+        loan_args["purpose"] = purpose
+    if entities.get("grace_months"):
+        loan_args["grace_months"] = int(entities["grace_months"])
+    if entities.get("balloon_amount"):
+        loan_args["balloon_amount"] = float(entities["balloon_amount"])
+    return ToolCall(tool_name="record_loan", arguments=loan_args)
+
+
+def _format_fixed_asset_registered_summary(
+    data: Any,
+    entities: Dict[str, Any],
+) -> str:
+    row = data if isinstance(data, dict) else {}
+    asset = row.get("asset") if isinstance(row.get("asset"), dict) else row
+    aname = (
+        asset.get("name")
+        or entities.get("asset_name")
+        or entities.get("item_description")
+        or "Fixed Asset"
+    )
+    acode = str(asset.get("asset_code") or "").strip()
+    acost = float(
+        asset.get("purchase_cost")
+        or entities.get("purchase_cost")
+        or entities.get("cost")
+        or entities.get("amount")
+        or 0.0
+    )
+    life = asset.get("useful_life_years") or entities.get("useful_life_years") or 3
+    method = str(
+        asset.get("depreciation_method")
+        or entities.get("depreciation_method")
+        or "STRAIGHT_LINE"
+    ).replace("_", " ").title()
+    code_badge = f" (`{acode}`)" if acode else ""
+    return (
+        f"### 🏢 Fixed Asset Registered & Capitalized: **{aname}**{code_badge}\n\n"
+        f"* **Capitalized Cost (IAS 16):** **Rs. {acost:,.2f}**\n"
+        f"* **Depreciation Profile:** **{life} years** ({method})\n"
+        f"* **Status:** Capitalized & posted to General Ledger\n\n"
+        f"[View Fixed Assets Register →](/accounting/fixed-assets) | [View Journal →](/accounting/journal)"
+    )
+
+
+def _format_tool_verified_summary(
+    successful_results: Sequence[ToolResult],
+    entities: Dict[str, Any],
+) -> Optional[str]:
+    for tr in reversed(successful_results or ()):
+        tname = getattr(tr, "tool_name", "")
+        data = tr.data if isinstance(getattr(tr, "data", None), dict) else {}
+        if tname == "register_fixed_asset":
+            return _format_fixed_asset_registered_summary(data, entities)
+        if tname == "record_asset_depreciation":
+            amt = float(data.get("depreciation_amount") or entities.get("amount") or 0.0)
+            aname = entities.get("asset_name") or entities.get("item_description") or "Fixed Asset"
+            bv = data.get("closing_book_value")
+            bv_line = f"\n* **Remaining Book Value:** **Rs. {float(bv):,.2f}**" if bv is not None else ""
+            return (
+                f"### 📉 Fixed Asset Depreciation Recorded: **{aname}**\n\n"
+                f"* **Depreciation Posted:** **Rs. {amt:,.2f}**{bv_line}\n"
+                f"* **Accounting Entry:** Dr Depreciation Expense / Cr Accumulated Depreciation\n\n"
+                f"[View Fixed Assets Register →](/accounting/fixed-assets) | [View Journal →](/accounting/journal)"
+            )
+        if tname == "dispose_fixed_asset":
+            asset = data.get("asset") if isinstance(data.get("asset"), dict) else data
+            aname = asset.get("name") or entities.get("asset_name") or entities.get("item_description") or "Fixed Asset"
+            status_val = asset.get("status") or data.get("status") or "DISPOSED"
+            proceeds = float(data.get("proceeds") or entities.get("disposal_amount") or entities.get("amount") or 0.0)
+            return (
+                f"### 🏷️ Fixed Asset Disposed: **{aname}**\n\n"
+                f"* **Status:** `{status_val}`\n"
+                f"* **Disposal Proceeds:** **Rs. {proceeds:,.2f}**\n"
+                f"* **Accounting Entry:** Derecognized cost & accumulated depreciation with gain/loss posted to GL\n\n"
+                f"[View Fixed Assets Register →](/accounting/fixed-assets) | [View Journal →](/accounting/journal)"
+            )
+        if tname == "record_loan":
+            loan = data.get("loan") if isinstance(data.get("loan"), dict) else data
+            lnum = loan.get("loan_number") or ""
+            l_narr = loan.get("narration") or entities.get("narration") or "Loan Facility"
+            prin = float(loan.get("principal") or entities.get("principal") or entities.get("amount") or 0.0)
+            code_badge = f" (`{lnum}`)" if lnum else ""
+            return (
+                f"### 🏦 Loan Facility Recorded: **{l_narr}**{code_badge}\n\n"
+                f"* **Principal:** **Rs. {prin:,.2f}**\n"
+                f"* **Schedule & GL:** Amortization schedule built & opening journal auto-posted\n\n"
+                f"[View Loans & Financing →](/accounting/loans) | [View Journal →](/accounting/journal)"
+            )
+    return None
+
+
 def _invoice_fast_path_call(
 
     entities: Dict[str, Any],
@@ -3104,14 +3262,48 @@ async def _deterministic_mutation_calls(
             sanitize_compound_journal_tool_args,
         )
         comp_args = build_compound_journal_from_entities(entities)
-        if comp_args.get("lines"):
-            comp_args["lines"] = await resolve_compound_lines_to_org_coa(
-                organization_id, comp_args["lines"]
-            )
+        if not comp_args.get("lines"):
+            return None
+        comp_args["lines"] = await resolve_compound_lines_to_org_coa(
+            organization_id, comp_args["lines"]
+        )
         return [ToolCall(
             tool_name="create_compound_journal",
             arguments=sanitize_compound_journal_tool_args(comp_args),
         )]
+
+    if execution_plan.intent == "record_loan":
+        loan_call = _loan_tool_call_from_entities(entities)
+        return [loan_call] if loan_call is not None else None
+
+    if execution_plan.intent == "record_asset_depreciation":
+        aname = str(entities.get("asset_name") or entities.get("item_description") or "").strip()
+        if not aname:
+            return None
+        dep_args: Dict[str, Any] = {
+            "asset_name": aname,
+            "transaction_date": str(entities.get("transaction_date") or date.today().isoformat())[:10],
+        }
+        if entities.get("amount") or entities.get("depreciation_amount"):
+            try:
+                dep_val = float(entities.get("depreciation_amount") or entities.get("amount"))
+                if dep_val > 0:
+                    dep_args["depreciation_amount"] = dep_val
+            except (TypeError, ValueError):
+                pass
+        return [ToolCall(tool_name="record_asset_depreciation", arguments=dep_args)]
+
+    if execution_plan.intent == "dispose_fixed_asset":
+        aname = str(entities.get("asset_name") or entities.get("item_description") or "").strip()
+        if not aname:
+            return None
+        disp_args: Dict[str, Any] = {
+            "asset_name": aname,
+            "transaction_date": str(entities.get("transaction_date") or date.today().isoformat())[:10],
+            "disposal_type": str(entities.get("disposal_type") or ("SALE" if (entities.get("disposal_amount") or entities.get("proceeds_amount") or entities.get("amount")) else "DISPOSAL")).upper(),
+            "disposal_amount": float(entities.get("disposal_amount") or entities.get("proceeds_amount") or entities.get("amount") or 0.0),
+        }
+        return [ToolCall(tool_name="dispose_fixed_asset", arguments=disp_args)]
 
     if execution_plan.intent in ("reverse_journal", "reversal") or entities.get("is_reversal"):
         entry_id = entities.get("entry_id") or entities.get("journal_entry_id")
@@ -9858,18 +10050,23 @@ async def execute(
         if _nature_val and not getattr(classification, "requires_clarification", False):
             _nature_str = str(_nature_val).upper()
             execution_plan.extracted_entities["transaction_nature"] = _nature_str
-            if _nature_str == "FIXED_ASSET" and not _non_posting_order:
+            _is_acquisition_intent = execution_plan.intent in (
+                "register_fixed_asset",
+                "record_purchase",
+                "record_cash_purchase",
+                "record_credit_purchase",
+                "create_purchase_bill",
+                "record_expense",
+            )
+            if (
+                _nature_str == "FIXED_ASSET"
+                and _is_acquisition_intent
+                and not _non_posting_order
+            ):
                 if (
                     not _model_intent
                     and execution_plan.intent != "create_compound_journal"
                     and not (isinstance(execution_plan.extracted_entities.get("line_items"), list) and len(execution_plan.extracted_entities["line_items"]) > 1)
-                    and execution_plan.intent in (
-                        "record_purchase",
-                        "record_cash_purchase",
-                        "record_credit_purchase",
-                        "create_purchase_bill",
-                        "record_expense",
-                    )
                 ):
                     if "register_fixed_asset" not in (execution_plan.potential_tools or []):
                         execution_plan.potential_tools = ["register_fixed_asset", *list(execution_plan.potential_tools or [])]
@@ -11858,6 +12055,8 @@ async def execute(
                 # Preserve grounded Phase-4 LLM question when it already wrote one; only fall back when missing.
                 if not (_q_text and _usable_question(_raw_q)) and _prog_q:
                     _q_text = _prog_q
+                elif _q_text and "?" not in _q_text:
+                    _q_text = f"Should I proceed with {_q_text.rstrip('.')}?"
                 if _prog_chips and not _q_opts:
                     _chips = _prog_chips
                     _q_opts = [[{"value": c, "label": c} for c in _prog_chips]]
@@ -15754,7 +15953,20 @@ async def execute(
                 depreciation_method=_comp_dep,
             )
         else:
-            result_summary = _clean_user_facing_text(llm_text) or execution_plan.expected_outcome or "Operation completed."
+            _tool_summary_override = (
+                _format_tool_verified_summary(
+                    successful_results,
+                    execution_plan.extracted_entities or {},
+                )
+                if verified
+                else None
+            )
+            result_summary = (
+                _tool_summary_override
+                or _clean_user_facing_text(llm_text)
+                or execution_plan.expected_outcome
+                or "Operation completed."
+            )
 
         if is_operational_task(execution_plan.intent) and successful_results:
             primary_data = getattr(successful_results[-1], "data", {}) or {}
@@ -16771,8 +16983,65 @@ async def resume_with_clarification(
                     questionnaire_client=questionnaire_client,
                 )
 
+            _ans_strip_low = answer.lower().strip(" .)'\"")
+            if (
+                answer.strip().upper() in ("OWNER_DRAWING", "EQUITY_DRAWING")
+                or any(k in _ans_strip_low for k in ("owner's drawing", "owner drawing", "drawings against owner"))
+            ):
+                merged_entities["transaction_nature"] = "OWNER_DRAWING"
+                merged_entities["intent"] = "create_compound_journal"
+                missing_fields = [
+                    f for f in missing_fields
+                    if f not in ("transaction_purpose", "settlement_position", "account_type", "transaction_nature", "resolution")
+                ]
+            elif any(k in _ans_strip_low for k in ("not an asset", "scrap sale is income", "other income")):
+                merged_entities["transaction_nature"] = "OTHER_INCOME"
+                _m_inc = re.match(
+                    r"^(?:yes,?\s*)?(?:use|pick|post(?:\s+it)?\s+to)?\s*(?:the\s+)?(?:existing\s+)?(\d{4}(?:-\d{3,4})?)\s*[-–:]\s*([A-Za-z0-9 &/()-]+?)(?:\s+(?:since|because|as)\b|[.,;]|$)",
+                    answer.strip(),
+                    re.IGNORECASE,
+                )
+                if _m_inc:
+                    merged_entities["account_code"] = _m_inc.group(1).strip()
+                    merged_entities["account_name"] = _m_inc.group(2).strip()
+                merged_entities["intent"] = "create_compound_journal"
+                missing_fields = [
+                    f for f in missing_fields
+                    if f not in ("useful_life_years", "depreciation_method", "salvage_value", "account_type", "transaction_nature", "resolution")
+                ]
+
             parts = [p.strip() for p in re.split(r"[,;\n]+", answer) if p.strip()]
             for part in parts:
+                if merged_entities.get("transaction_nature") in ("OWNER_DRAWING", "OTHER_INCOME") and part.strip().upper() in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+                    continue
+                if intent == "record_loan":
+                    _lp_low = part.lower().strip(" .)'\"")
+                    if "borrow" in _lp_low:
+                        merged_entities["loan_direction"] = "BORROWED"
+                        continue
+                    if any(k in _lp_low for k in ("lend", "lent", "given", "give")):
+                        merged_entities["loan_direction"] = "GIVEN"
+                        continue
+                    _ld_p = parse_transaction_date(part)
+                    if _ld_p.ok:
+                        merged_entities["first_payment_date"] = _ld_p.iso_date
+                        continue
+                    _m_ten = re.fullmatch(r"(\d{1,3})(?:\s*months?)?", _lp_low)
+                    if _m_ten and 1 <= int(_m_ten.group(1)) <= 600:
+                        merged_entities["tenure_months"] = int(_m_ten.group(1))
+                        continue
+                    _fq_p = _lp_low.replace("-", "_").replace(" ", "_")
+                    if _fq_p.startswith("year"):
+                        _fq_p = "annually"
+                    _hit_freq = False
+                    for _canon in ("monthly", "quarterly", "semi_annual", "annually", "custom"):
+                        if _fq_p.startswith(_canon):
+                            merged_entities["frequency"] = _canon.upper()
+                            _hit_freq = True
+                            break
+                    if _hit_freq:
+                        continue
+
                 m_life = re.search(r"(\d+)[-\s]*(?:years?|yrs?|yr)(?:\s*useful\s*life)?|\buseful\s*life\s*(?:of|:)?\s*(\d+)", part, re.IGNORECASE)
                 if m_life:
                     val = int(m_life.group(1) or m_life.group(2))
@@ -16812,7 +17081,13 @@ async def resume_with_clarification(
                         if b_keyword in ans_up:
                             merged_entities["bank_name"] = b_keyword.title()
                             break
-                elif any(k in part.upper() for k in ("FIXED_ASSET", "FIXED ASSET", "INVENTORY", "OPERATING_EXPENSE", "CONSUMABLE")) and intent != "create_compound_journal" and "transaction_nature" not in _synth_keys:
+                elif (
+                    any(k in part.upper() for k in ("FIXED_ASSET", "FIXED ASSET", "INVENTORY", "OPERATING_EXPENSE", "CONSUMABLE"))
+                    and "NOT AN ASSET" not in part.upper()
+                    and "NOT A FIXED ASSET" not in part.upper()
+                    and intent != "create_compound_journal"
+                    and "transaction_nature" not in _synth_keys
+                ):
                     ans_up = part.upper()
                     if "FIXED" in ans_up:
                         merged_entities["transaction_nature"] = "FIXED_ASSET"
@@ -16820,7 +17095,12 @@ async def resume_with_clarification(
                         merged_entities["transaction_nature"] = "INVENTORY"
                     elif "CONSUMABLE" in ans_up or "OPERATING" in ans_up:
                         merged_entities["transaction_nature"] = "OPERATING_EXPENSE"
-                elif any(k in part.upper() for k in ("EXPENSE", "ASSET", "LIABILITY", "REVENUE", "EQUITY")) and intent != "create_compound_journal":
+                elif (
+                    any(k in part.upper() for k in ("EXPENSE", "ASSET", "LIABILITY", "REVENUE", "EQUITY"))
+                    and "NOT AN ASSET" not in part.upper()
+                    and "NOT A FIXED ASSET" not in part.upper()
+                    and intent != "create_compound_journal"
+                ):
                     ans_up = part.upper()
                     for c_type in ("EXPENSE", "ASSET", "LIABILITY", "REVENUE", "EQUITY"):
                         if c_type in ans_up:
@@ -17121,7 +17401,11 @@ async def resume_with_clarification(
             # ------------------------------------------------------------------
             # REQUIREMENT 3: Financial Journals (create_expense / cash_sale / receipt / payment)
             # ------------------------------------------------------------------
-            elif intent in ("record_expense", "expense", "create_expense"):
+            elif (
+                intent in ("record_expense", "expense", "create_expense")
+                and merged_entities.get("intent") != "create_compound_journal"
+                and merged_entities.get("transaction_nature") not in ("OWNER_DRAWING", "EQUITY_DRAWING", "OTHER_INCOME")
+            ):
                 amt = float(merged_entities.get("amount") or merged_entities.get("subtotal") or 0.0)
                 desc = (
                     merged_entities.get("description")
@@ -17261,7 +17545,12 @@ async def resume_with_clarification(
                         _pmt_args["wht_amount"] = float(merged_entities["wht_amount"])
                     single_hop_call = ToolCall(tool_name="record_supplier_payment", arguments=_pmt_args)
 
-            elif intent in ("create_compound_journal", "split_transaction", "compound_journal") or (isinstance(merged_entities.get("line_items"), list) and len(merged_entities["line_items"]) > 1):
+            elif (
+                merged_entities.get("intent") == "create_compound_journal"
+                or merged_entities.get("transaction_nature") in ("OWNER_DRAWING", "EQUITY_DRAWING", "OTHER_INCOME")
+                or intent in ("create_compound_journal", "split_transaction", "compound_journal")
+                or (isinstance(merged_entities.get("line_items"), list) and len(merged_entities["line_items"]) > 1)
+            ):
                 from app.multi_item_disaggregator import (
                     build_compound_journal_from_entities,
                     resolve_compound_lines_to_org_coa,
@@ -17318,12 +17607,45 @@ async def resume_with_clarification(
                     "payment_method": pm,
                     "transaction_date": dt,
                     "useful_life_years": life,
+                    "depreciation_method": str(merged_entities.get("depreciation_method") or "STRAIGHT_LINE").upper(),
+                    "salvage_value": float(merged_entities.get("salvage_value") or 0.0),
                 }
                 if supp:
                     fa_args["supplier_name"] = str(supp).strip()
                 if merged_entities.get("bank_name"):
                     fa_args["bank_name"] = str(merged_entities["bank_name"]).strip()
                 single_hop_call = ToolCall(tool_name="register_fixed_asset", arguments=fa_args)
+
+            elif intent == "record_loan":
+                single_hop_call = _loan_tool_call_from_entities(merged_entities)
+
+            elif intent == "record_asset_depreciation":
+                _dep_asset = str(merged_entities.get("asset_name") or merged_entities.get("item_description") or "").strip()
+                if _dep_asset:
+                    _dep_a: Dict[str, Any] = {
+                        "asset_name": _dep_asset,
+                        "transaction_date": str(merged_entities.get("transaction_date") or date.today().isoformat())[:10],
+                    }
+                    if merged_entities.get("depreciation_amount") or merged_entities.get("amount"):
+                        try:
+                            _dv = float(merged_entities.get("depreciation_amount") or merged_entities.get("amount"))
+                            if _dv > 0:
+                                _dep_a["depreciation_amount"] = _dv
+                        except (TypeError, ValueError):
+                            pass
+                    single_hop_call = ToolCall(tool_name="record_asset_depreciation", arguments=_dep_a)
+
+            elif intent == "dispose_fixed_asset":
+                _disp_asset = str(merged_entities.get("asset_name") or merged_entities.get("item_description") or "").strip()
+                if _disp_asset:
+                    _disp_amt = float(merged_entities.get("disposal_amount") or merged_entities.get("proceeds_amount") or merged_entities.get("amount") or 0.0)
+                    _disp_type = str(merged_entities.get("disposal_type") or ("SALE" if _disp_amt > 0 else "DISPOSAL")).upper()
+                    single_hop_call = ToolCall(tool_name="dispose_fixed_asset", arguments={
+                        "asset_name": _disp_asset,
+                        "transaction_date": str(merged_entities.get("transaction_date") or date.today().isoformat())[:10],
+                        "disposal_type": _disp_type,
+                        "disposal_amount": _disp_amt,
+                    })
 
             elif intent in ("reverse_journal", "reversal") or merged_entities.get("is_reversal"):
                 entry_id = merged_entities.get("entry_id") or merged_entities.get("journal_entry_id")
@@ -17557,15 +17879,13 @@ async def resume_with_clarification(
                         cust_name = tool_result.data.get("customer_name") or tool_result.data.get("name") or cust_name
                     result_summary = f"### 📊 Customer Balance: **{cust_name}**\n\n* **Receivable Balance:** **Rs. {bal:,.2f}**\n* **Status:** {'Receivable due' if bal > 0 else 'Settled / No pending dues'}\n\n[View Customer Invoices in Sales →](/sales/invoices)"
                 elif intent in ("register_fixed_asset", "fixed_asset", "capitalize_asset") and tool_result.success:
-                    aname = merged_entities.get("asset_name") or merged_entities.get("item_description") or "Fixed Asset"
-                    acost = float(merged_entities.get("purchase_cost") or merged_entities.get("cost") or merged_entities.get("amount") or 0.0)
-                    bank_used = merged_entities.get("bank_name") or "Bank"
+                    result_summary = _format_fixed_asset_registered_summary(
+                        tool_result.data, merged_entities
+                    )
+                elif intent in ("record_loan", "record_asset_depreciation", "dispose_fixed_asset") and tool_result.success:
                     result_summary = (
-                        f"### 🏢 Fixed Asset Registered & Capitalized: **{aname}**\n\n"
-                        f"* **Capitalized Cost (IAS 16):** **Rs. {acost:,.2f}**\n"
-                        f"* **Useful Life:** **{merged_entities.get('useful_life_years', 3)} years** (Straight-line depreciation)\n"
-                        f"* **Accounting Entry:** Debit Computer Equipment / Fixed Asset Rs. {acost:,.2f}, Credit {bank_used} Rs. {acost:,.2f}\n\n"
-                        f"[View Fixed Assets Register →](/assets)"
+                        _format_tool_verified_summary([tool_result], merged_entities)
+                        or f"Successfully completed {intent}."
                     )
                 elif intent in ("reverse_journal", "reversal") and tool_result.success:
                     j_num = merged_entities.get("journal_number") or "Entry"
@@ -17576,7 +17896,12 @@ async def resume_with_clarification(
                         f"* **Status:** REVERSED in General Ledger\n\n"
                         f"[View in General Ledger →](/accounting/journal)"
                     )
-                elif (intent in ("create_compound_journal", "split_transaction", "compound_journal") or (isinstance(merged_entities.get("line_items"), list) and len(merged_entities["line_items"]) > 1)) and tool_result.success:
+                elif (
+                    merged_entities.get("intent") == "create_compound_journal"
+                    or merged_entities.get("transaction_nature") in ("OWNER_DRAWING", "EQUITY_DRAWING", "OTHER_INCOME")
+                    or intent in ("create_compound_journal", "split_transaction", "compound_journal")
+                    or (isinstance(merged_entities.get("line_items"), list) and len(merged_entities["line_items"]) > 1)
+                ) and tool_result.success:
                     _sh_cap_assets, _sh_extra_assets, _sh_life, _sh_dep = await _register_compound_split_fixed_assets(
                         organization_id=organization_id,
                         user_id=user_id,
