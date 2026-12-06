@@ -523,7 +523,11 @@ async def get_context_sources_for_intent(intent: str) -> Dict[str, Any]:
     cached = peek_context_rules_cache(intent)
     if cached is not None:
         return cached
-    rule = await fetch_one("ai_context_rules", filters={"intent": intent, "status": "ACTIVE"})
+    try:
+        rule = await fetch_one("ai_context_rules", filters={"intent": intent, "status": "ACTIVE"})
+    except Exception as exc:
+        log.warning("database.context_rules_unavailable", intent=intent, error=str(exc)[:150])
+        rule = None
     if not rule:
         result: Dict[str, Any] = {"rule": None, "sources": []}
     else:
@@ -533,7 +537,10 @@ async def get_context_sources_for_intent(intent: str) -> Dict[str, Any]:
 
         sources = []
         for slug in all_slugs:
-            src = await fetch_one("ai_context_sources", filters={"slug": slug, "status": "ACTIVE"})
+            try:
+                src = await fetch_one("ai_context_sources", filters={"slug": slug, "status": "ACTIVE"})
+            except Exception:
+                src = None
             if src:
                 sources.append(src)
         result = {"rule": rule, "sources": sources}
@@ -1222,12 +1229,15 @@ async def get_conversation_turns(
                 })
 
             # Assistant turn: fetch result or clarification
-            results = await fetch_many(
-                "ai_execution_results",
-                filters={"execution_session_id": s_id},
-                order="completed_at.desc",
-                limit=1,
-            )
+            try:
+                results = await fetch_many(
+                    "ai_execution_results",
+                    filters={"execution_session_id": s_id},
+                    order="completed_at.desc",
+                    limit=1,
+                )
+            except Exception:
+                results = []
             asst_content = ""
             living_draft = None
             simulations = None

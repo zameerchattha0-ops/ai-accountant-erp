@@ -4388,7 +4388,7 @@ async def _revenue_ledger_review_gate(
 
             f"Create '{proposed}' under {parent_name}",
 
-            f"Use the existing '{parent_name}' account",
+            f"Use the existing '{related_name}' account",
 
         ],
 

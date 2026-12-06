@@ -673,7 +673,10 @@ async def propose_revenue_structure_with_llm(
         "parent_name": fallback_parent,
         "related_existing_name": fallback_related,
         "is_service": is_service,
-        "reasoning": f"Business provides services; tracking '{label}' can be aggregated under existing '{fallback_related}' or separated into a new dedicated sub-category '{fallback_dedicated}'."
+        "reasoning": (
+            f"Tracking '{label}' can be aggregated under existing '{fallback_related}' "
+            f"or separated into a new dedicated sub-category '{fallback_dedicated}'."
+        ),
     }
 
     if orchestrator and rows:

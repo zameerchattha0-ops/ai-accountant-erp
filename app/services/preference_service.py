@@ -147,23 +147,31 @@ async def get_preference(
     organization_id: Any, key: str
 ) -> Optional[Dict[str, Any]]:
     """Return the stored preference row for (org, key) or None."""
-    rows = await fetch_many(
-        _TABLE,
-        filters={"organization_id": str(organization_id), "key": key},
-        limit=1,
-    )
-    return rows[0] if rows else None
+    try:
+        rows = await fetch_many(
+            _TABLE,
+            filters={"organization_id": str(organization_id), "key": key},
+            limit=1,
+        )
+        return rows[0] if rows else None
+    except Exception as exc:  # noqa: BLE001 - unexposed ai schema degrades cleanly
+        log.warning("preference.get_failed", key=key, error=str(exc)[:160])
+        return None
 
 
 async def get_all_preferences(organization_id: Any) -> Dict[str, str]:
     """All learned preferences for the org as a flat {key: value} map."""
-    rows = await fetch_many(
-        _TABLE,
-        filters={"organization_id": str(organization_id)},
-        order="updated_at.desc",
-        limit=100,
-    )
-    return {r["key"]: r["value"] for r in rows if r.get("key") and r.get("value")}
+    try:
+        rows = await fetch_many(
+            _TABLE,
+            filters={"organization_id": str(organization_id)},
+            order="updated_at.desc",
+            limit=100,
+        )
+        return {r["key"]: r["value"] for r in rows if r.get("key") and r.get("value")}
+    except Exception as exc:  # noqa: BLE001 - unexposed ai schema degrades cleanly
+        log.warning("preference.get_all_failed", error=str(exc)[:160])
+        return {}
 
 
 async def set_preference(
@@ -188,26 +196,34 @@ async def set_preference(
                 org=str(organization_id),
             )
             return existing
-        return await update_one(
+        try:
+            return await update_one(
+                _TABLE,
+                row_id=existing["id"],
+                data={
+                    "value": value,
+                    "source": source,
+                    "confidence": confidence,
+                    "updated_at": "now()",
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.warning("preference.update_failed", key=key, error=str(exc)[:160])
+            return existing
+    try:
+        return await insert_one(
             _TABLE,
-            row_id=existing["id"],
             data={
+                "organization_id": str(organization_id),
+                "key": key,
                 "value": value,
                 "source": source,
                 "confidence": confidence,
-                "updated_at": "now()",
             },
         )
-    return await insert_one(
-        _TABLE,
-        data={
-            "organization_id": str(organization_id),
-            "key": key,
-            "value": value,
-            "source": source,
-            "confidence": confidence,
-        },
-    )
+    except Exception as exc:  # noqa: BLE001 - never crash caller on unexposed schema
+        log.warning("preference.set_failed", key=key, error=str(exc)[:160])
+        return {"key": key, "value": value, "source": source}
 
 
 async def record_answer_preference(
