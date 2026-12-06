@@ -411,6 +411,7 @@ class TestFixedAssetFixes:
                 "code": kw["code"],
                 "name": kw["name"],
                 "account_type": kw["account_type"],
+                "normal_balance": kw["normal_balance"],
             }
             created.append(row)
             return row
@@ -428,6 +429,8 @@ class TestFixedAssetFixes:
         assert acct["id"] != "a1000000-0000-0000-0000-000000000005"
         assert "Machinery" in acct["name"]
         assert len(created) == 1
+        assert created[0]["account_type"] == "ASSET"
+        assert created[0]["normal_balance"] == "DEBIT"
 
     @pytest.mark.asyncio
     async def test_dispose_asset_auto_provisions_loss_on_disposal_account(self, monkeypatch):
@@ -518,3 +521,44 @@ class TestFixedAssetFixes:
         )
         assert loss_line is not None
         assert loss_line["debit"] == 112500.0
+
+
+class TestAgentRecoveryAndDepreciationGuard:
+    def test_same_day_depreciation_error_produces_user_question(self):
+        from app.agent_post_execution import user_input_required_question
+        from app.tools import ToolResult
+
+        q = user_input_required_question([
+            ToolResult(
+                tool_name="record_asset_depreciation",
+                success=False,
+                error=(
+                    "Nothing to depreciate for AST-000018 as of 2026-12-06 "
+                    "(next period starts after 2026-12-06). Choose a later date, "
+                    "or enter an explicit amount."
+                ),
+            )
+        ])
+        assert q is not None
+        assert "later date" in q.lower() or "amount" in q.lower()
+
+    def test_failed_ops_is_guarded_by_if_required_failures(self):
+        import pathlib
+        import re
+
+        src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
+        # Ensure failed_ops is bound before any use under `if required_failures:`
+        m = re.search(
+            r"if required_failures:\s*\n\s*failed_ops\s*=\s*\[tr\.tool_name for tr in required_failures\]",
+            src,
+        )
+        assert m is not None
+        # Ensure no unguarded `"failed_operations": failed_ops` outside `if required_failures:`
+        block = src[m.start():m.start() + 3000]
+        assert '"failed_operations": failed_ops' in block
+        lines = block.splitlines()
+        base_indent = len(lines[0]) - len(lines[0].lstrip())
+        for line in lines[1:]:
+            if '"failed_operations": failed_ops' in line:
+                assert (len(line) - len(line.lstrip())) > base_indent
+                break

@@ -15394,6 +15394,42 @@ async def execute(
                 if _rescue is not None:
                     return _rescue
 
+                _no_writes_yet = all(
+                    not tr.success or is_read_only_tool(tr.tool_name)
+                    for tr in tool_results
+                )
+                if (
+                    _no_writes_yet
+                    and _count_clarification_turns(prior_qa) < MODEL_MAX_CLARIFICATION_ROUNDS
+                ):
+                    _req_input_question = _user_input_required_question(required_failures)
+                    if _req_input_question:
+                        try:
+                            _clar = await create_clarification(
+                                session_id=session_id,
+                                question=_req_input_question,
+                                required_fields=["missing_details"],
+                            )
+                            _req_input_question = _clar.get("question", _req_input_question)
+                        except Exception as exc:  # noqa: BLE001 — asking is not optional
+                            log.warning(
+                                "agent.required_value_clarification_write_failed",
+                                session_id=str(session_id),
+                                error=str(exc)[:200],
+                            )
+                        await _log_step(session_id, "AWAITING_CLARIFICATION", {
+                            "source": "required_mutation_user_input",
+                            "failed_tools": [tr.tool_name for tr in required_failures],
+                            "question": _req_input_question[:300],
+                        })
+                        return AgentResponse(
+                            status=ExecutionStatus.AWAITING_CLARIFICATION,
+                            execution_id=session_id,
+                            question=_req_input_question,
+                            required_information=["missing_details"],
+                            requires_user_input=True,
+                        )
+
                 # ---- AUTONOMOUS LLM RECOVERY TURN FOR REQUIRED MUTATIONS ----
                 if required_failures and _count_clarification_turns(prior_qa) < MODEL_MAX_CLARIFICATION_ROUNDS:
                     try:
@@ -15469,6 +15505,28 @@ async def execute(
                                     tr for tr in _financial_mutation_failures(tool_results)
                                     if not any(sr.tool_name == tr.tool_name and sr.success for sr in successful_results)
                                 ]
+                                if _primary_mutation_failed(
+                                    tool_results, intent=execution_plan.intent
+                                ):
+                                    _rec_primary_tools = _intent_tool_names(execution_plan.intent)
+                                    _rec_primary = [
+                                        tr for tr in tool_results
+                                        if tr.tool_name in _rec_primary_tools
+                                    ]
+                                    if _rec_primary:
+                                        required_failures.extend(
+                                            tr for tr in _rec_primary
+                                            if not tr.success
+                                            and all(tr is not r for r in required_failures)
+                                        )
+                                    else:
+                                        required_failures.append(
+                                            ToolResult(
+                                                tool_name=execution_plan.intent,
+                                                success=False,
+                                                error="primary operation did not execute",
+                                            )
+                                        )
                                 if not required_failures:
                                     _clean_rem = _clean_user_facing_text(rem_out.get("text", ""))
                                     llm_text = _clean_rem or llm_text or "Operation successfully completed."
@@ -15480,144 +15538,67 @@ async def execute(
 
                 if required_failures:
                     failed_ops = [tr.tool_name for tr in required_failures]
-
-                failed_detail = "; ".join(
-
-                    f"{tr.tool_name}: {(tr.error or 'failed')[:160]}"
-
-                    for tr in required_failures
-
-                )
-
-                failure_summary = _execution_failure_summary(
-
-                    successful_results, required_failures,
-
-                    intent=execution_plan.intent,
-
-                )
-
-                # Same canonical contract builders PHASE 9 uses (entity_contract)
-
-                # so the failure result card carries the real affected entities
-
-                # of the mutations that DID happen.
-
-                affected = build_affected_entities(tool_results)
-
-                accounting_impact = await build_accounting_impact(
-
-                    tool_results,
-
-                    resolve_account_name=_make_account_label_resolver(
-
-                        organization_id
-
-                    ),
-
-                )
-
-                # Durable timeline: the execution must explicitly show
-
-                #   <auxiliary> -> SUCCESS, <primary> -> FAILED, overall FAILED
-
-                # instead of ending silently (or worse, at a success step).
-
-                await _update_status(session_id, ExecutionStatus.FAILED)
-
-                await _log_step(session_id, "FAILED", {
-
-                    "stage": "execution",
-
-                    "reason": "required_mutation_failed",
-
-                    "failed_operations": failed_ops,
-
-                    "succeeded_operations": [
-
-                        tr.tool_name for tr in successful_results
-
-                    ],
-
-                    "detail": failed_detail[:300],
-
-                    "controlled": True,
-
-                })
-
-                # The result row is mechanical truth — never the LLM
-
-                # narrative or the plan's expected_outcome.
-
-                await create_execution_result(
-
-                    session_id=session_id,
-
-                    result_data={
-
-                        "summary": failure_summary,
-
-                        "tool_count": len(tool_results),
-
+                    failed_detail = "; ".join(
+                        f"{tr.tool_name}: {(tr.error or 'failed')[:160]}"
+                        for tr in required_failures
+                    )
+                    failure_summary = _execution_failure_summary(
+                        successful_results, required_failures,
+                        intent=execution_plan.intent,
+                    )
+                    affected = build_affected_entities(tool_results)
+                    accounting_impact = await build_accounting_impact(
+                        tool_results,
+                        resolve_account_name=_make_account_label_resolver(
+                            organization_id
+                        ),
+                    )
+                    await _update_status(session_id, ExecutionStatus.FAILED)
+                    await _log_step(session_id, "FAILED", {
+                        "stage": "execution",
+                        "reason": "required_mutation_failed",
+                        "failed_operations": failed_ops,
                         "succeeded_operations": [
-
                             tr.tool_name for tr in successful_results
-
                         ],
-
-                        "failed_operations": [
-
-                            {
-
-                                "tool": tr.tool_name,
-
-                                "error": (tr.error or "")[:300],
-
-                            }
-
-                            for tr in required_failures
-
-                        ],
-
-                        "affected_entities": affected,
-
-                        "accounting_impact": accounting_impact,
-
-                    },
-
-                    summary=failure_summary,
-
-                    action_type=execution_plan.intent,
-
-                    affected_entities=affected,
-
-                    verification_status="FAILED",
-
-                    status="FAILED",
-
-                )
-
-                return AgentResponse(
-
-                    status=ExecutionStatus.FAILED,
-
-                    execution_id=session_id,
-
-                    action=execution_plan.intent,
-
-                    summary=failure_summary,
-
-                    affected_entities=affected if affected else None,
-
-                    accounting_impact=(
-
-                        accounting_impact if accounting_impact else None
-
-                    ),
-
-                    verification_status="FAILED",
-
-                )
+                        "detail": failed_detail[:300],
+                        "controlled": True,
+                    })
+                    await create_execution_result(
+                        session_id=session_id,
+                        result_data={
+                            "summary": failure_summary,
+                            "tool_count": len(tool_results),
+                            "succeeded_operations": [
+                                tr.tool_name for tr in successful_results
+                            ],
+                            "failed_operations": [
+                                {
+                                    "tool": tr.tool_name,
+                                    "error": (tr.error or "")[:300],
+                                }
+                                for tr in required_failures
+                            ],
+                            "affected_entities": affected,
+                            "accounting_impact": accounting_impact,
+                        },
+                        summary=failure_summary,
+                        action_type=execution_plan.intent,
+                        affected_entities=affected,
+                        verification_status="FAILED",
+                        status="FAILED",
+                    )
+                    return AgentResponse(
+                        status=ExecutionStatus.FAILED,
+                        execution_id=session_id,
+                        action=execution_plan.intent,
+                        summary=failure_summary,
+                        affected_entities=affected if affected else None,
+                        accounting_impact=(
+                            accounting_impact if accounting_impact else None
+                        ),
+                        verification_status="FAILED",
+                    )
 
             if failed_results:
 

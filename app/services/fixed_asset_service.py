@@ -375,7 +375,7 @@ async def _resolve_accumulated_depreciation_account(
                 code=code,
                 name=target_name,
                 account_type="ASSET",
-                normal_balance="CREDIT",
+                normal_balance="DEBIT",
                 parent_account_id=parent_id,
                 description=f"Contra-asset accumulated depreciation ledger ({target_name})",
             )
