@@ -65,7 +65,7 @@ async def _load_permissions() -> List[Dict[str, Any]]:
             filters={"status": "ACTIVE"},
             limit=100,
         )
-    except Exception:  # noqa: BLE001 - must not poison the cache permanently
+    except Exception as exc:  # noqa: BLE001 - must not poison the cache permanently
         # A transient read failure (provider blip, cold start) previously
         # became a permanent failure once the value was cached.  Keep serving
         # the last good snapshot and retry after the TTL instead.
@@ -73,6 +73,9 @@ async def _load_permissions() -> List[Dict[str, Any]]:
             log.warning("permissions.refresh_failed_serving_last_known")
             _permissions_cache_at = now
             return _permissions_cache
+        if getattr(exc, "code", None) == "PGRST106" or "Invalid schema: ai" in str(exc):
+            log.warning("permissions.ai_schema_unexposed_using_defaults")
+            return []
         raise
 
     _permissions_cache = rows
