@@ -4167,7 +4167,7 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
 
             missing.append("transaction_purpose")
 
-        else:
+        elif entities.get("transaction_purpose"):
 
             needs_cap = purpose_requires_capitalization_question(
 
@@ -5988,7 +5988,7 @@ def _merge_clarification_answers(
             else:
 
                 _m_code_acct = re.match(
-                    r"^(?:yes,?\s*)?(?:use|pick|post(?:\s+it)?\s+to|record\s+(?:in|to))?\s*(?:the\s+)?(?:existing\s+)?(\d{4}(?:-\d{3,4})?)\s*[-–:]\s*([A-Za-z0-9 &/()-]+?)(?:\s+(?:since|because|as|for)\b|[.,;]|$)",
+                    r"^(?:yes,?\s*)?(?:use|pick|post(?:\s+it)?\s+to|record\s+(?:in|to))?\s*(?:the\s+)?(?:existing\s+)?(\d{4}(?:-\d{3,4})?)\s*(?:[-–:]\s*|\s+)([A-Za-z0-9 &/()-]+?)(?:\s+(?:since|because|as|for)\b|[.,;]|$)",
                     answer.strip(),
                     re.IGNORECASE,
                 )

@@ -127,6 +127,7 @@ ACCOUNT_SHAPES: Dict[str, AccountShape] = {
     ),
     "INVENTORY": AccountShape("ASSET", "DEBIT", "1200", "IFRS: inventories"),
     "PREPAYMENT": AccountShape("ASSET", "DEBIT", "1400", "IFRS: prepayments"),
+    "PREPAID_EXPENSE": AccountShape("ASSET", "DEBIT", "1300", "IFRS: prepayments"),
     "DEPOSIT_ADVANCE": AccountShape(
         "ASSET", "DEBIT", "1410", "IFRS: deposits and advances"
     ),

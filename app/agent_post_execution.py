@@ -137,7 +137,8 @@ def document_integrity_violations(
 
 
 REQUIRED_VALUE_ERROR_RE = re.compile(
-    r"must be supplied by the user|required .* field '.*' is missing",
+    r"must be supplied by the user|required .* field '.*' is missing|"
+    r"choose a later date, or enter an explicit amount",
     re.IGNORECASE,
 )
 

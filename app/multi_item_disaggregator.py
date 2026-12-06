@@ -590,10 +590,15 @@ def build_compound_journal_from_entities(entities: Dict[str, Any]) -> Dict[str, 
     )
 
     nat_upper = str(entities.get("transaction_nature") or "").upper()
-    if not d_items and total_amt > 0 and nat_upper in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+    if total_amt > 0 and nat_upper in ("OWNER_DRAWING", "EQUITY_DRAWING"):
         acct_code = str(entities.get("account_code") or "3010").strip()
         acct_name = str(entities.get("account_name") or "Owner Capital").strip()
-        desc_text = str(entities.get("item_description") or entities.get("description") or "Owner personal withdrawal (Drawings)").strip()
+        desc_text = str(
+            entities.get("item_description")
+            or entities.get("description")
+            or (d_items[0].description if d_items else "")
+            or "Owner personal withdrawal (Drawings)"
+        ).strip()
         return {
             "transaction_date": iso_dt,
             "narration": f"Owner's Drawing: {desc_text}",
@@ -616,10 +621,17 @@ def build_compound_journal_from_entities(entities: Dict[str, Any]) -> Dict[str, 
             ],
         }
 
-    if not d_items and total_amt > 0 and nat_upper == "OTHER_INCOME":
+    if total_amt > 0 and nat_upper == "OTHER_INCOME":
         acct_code = str(entities.get("account_code") or "4900").strip()
         acct_name = str(entities.get("account_name") or "Other Income").strip()
-        desc_text = str(entities.get("item_description") or entities.get("description") or "Other income / scrap sale").strip()
+        if acct_name.lower() in ("an existing account", "existing account", "use an existing account"):
+            acct_name = "Other Income"
+        desc_text = str(
+            entities.get("item_description")
+            or entities.get("description")
+            or (d_items[0].description if d_items else "")
+            or "Other income / scrap sale"
+        ).strip()
         return {
             "transaction_date": iso_dt,
             "narration": f"Other Income: {desc_text}",

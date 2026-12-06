@@ -85,6 +85,25 @@ class TestScrapSaleNotFixedAsset:
         assert "useful_life_years" not in (p.missing_fields or [])
         assert "depreciation_method" not in (p.missing_fields or [])
 
+    def test_build_compound_journal_for_other_income_with_line_items_credits_4900(self):
+        from app.multi_item_disaggregator import build_compound_journal_from_entities
+
+        out = build_compound_journal_from_entities({
+            "transaction_nature": "OTHER_INCOME",
+            "amount": 15000,
+            "payment_method": "CASH",
+            "transaction_date": "2026-12-06",
+            "line_items": [{"description": "Metal scrap and damaged packaging waste", "amount": 15000}],
+            "account_name": "an existing account",
+        })
+        lines = out.get("lines") or []
+        assert len(lines) == 2
+        assert lines[0]["account_code"] == "1000"
+        assert lines[0]["debit"] == 15000.0
+        assert lines[1]["account_code"] == "4900"
+        assert lines[1]["account_name"] == "Other Income"
+        assert lines[1]["credit"] == 15000.0
+
 
 class TestOwnerDrawingRouting:
     def test_owner_drawing_answer_never_reverts_to_expense_picker(self):
@@ -108,6 +127,21 @@ class TestOwnerDrawingRouting:
         assert p.intent == "create_compound_journal"
         assert "transaction_purpose" not in (p.missing_fields or [])
         assert "settlement_position" not in (p.missing_fields or [])
+
+    def test_owner_drawing_turn1_prefill_does_not_keyerror_transaction_purpose(self):
+        from app.planner import plan
+
+        p = plan(
+            "Owner withdrew 50,000 cash today for a personal family vacation",
+            prefill_entities={
+                "semantic_intent": "record_expense",
+                "transaction_nature": "OWNER_DRAWING",
+                "account_name": "Owner Capital",
+                "account_type": "EQUITY",
+            },
+        )
+        assert p.transaction_nature == "OWNER_DRAWING"
+        assert "transaction_purpose" not in (p.missing_fields or [])
 
     def test_build_compound_journal_for_owner_drawing(self):
         from app.multi_item_disaggregator import build_compound_journal_from_entities
@@ -222,6 +256,40 @@ class TestExpensePolish:
         assert p.intent == "record_expense"
         assert p.transaction_nature == "PREPAID_EXPENSE"
         assert p.extracted_entities.get("settlement_position") == "ACCRUAL_PREPAID"
+
+    @pytest.mark.asyncio
+    async def test_prepaid_expense_named_account_classify_no_name_error(self, monkeypatch):
+        from app.classifier import classify_transaction
+        from app.repositories import account_repository as a_repo
+
+        async def fake_search(org_id, *, query="", limit=15):
+            return [
+                {
+                    "id": "c1000000-0000-0000-0000-000000001300",
+                    "code": "1300",
+                    "name": "Prepaid Expenses",
+                    "account_type": "ASSET",
+                    "normal_balance": "DEBIT",
+                    "is_active": True,
+                }
+            ]
+
+        monkeypatch.setattr(a_repo, "search_accounts", fake_search)
+        cls = await classify_transaction(
+            organization_id=ORG_ID,
+            intent="record_expense",
+            entities={
+                "entity_name": "Jubilee Insurance",
+                "account_name": "Prepaid Expenses",
+                "transaction_nature": "PREPAID_EXPENSE",
+                "item_description": "12-month annual office insurance policy",
+                "amount": 120000.0,
+            },
+            message="Paid 120,000 via bank transfer today to Jubilee Insurance for a 12-month annual office insurance policy",
+            resolve_account_hints=True,
+        )
+        assert cls is not None
+        assert cls.account_hint_code == "1300"
 
     def test_llm_classification_rewrites_declarative_clarification_to_question(self, monkeypatch):
         from app import llm_classification as lc

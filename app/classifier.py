@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 
 import structlog
 
+from app.accounting_vocabulary import InvalidAccountingNature, account_shape
 from app.models.schemas import TransactionClassification
 
 # Built-in capitalization threshold (mirrors reasoning.CAPITAL_AMOUNT_
