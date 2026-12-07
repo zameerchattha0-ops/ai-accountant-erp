@@ -648,6 +648,25 @@ class TestLiveQaPolish20261207:
         )
         assert res is not None and created_codes == ["1510-007"]
 
+    def test_treatment_review_preserves_depreciation_amount_and_asset_name(self):
+        from app.models.schemas import ToolCall
+        from app.treatment_review import _extract_facts_and_plan
+
+        facts, plan_calls = _extract_facts_and_plan(
+            intent="record_asset_depreciation",
+            classification=None,
+            entities={"amount": 2500.0, "asset_name": "CNC Milling Machine", "transaction_date": "2026-12-07"},
+            calls=[
+                ToolCall(
+                    tool_name="record_asset_depreciation",
+                    arguments={"asset_name": "CNC Milling Machine", "depreciation_amount": 2500.0, "transaction_date": "2026-12-07"},
+                )
+            ],
+        )
+        assert facts.get("asset_name") == "CNC Milling Machine"
+        assert plan_calls[0]["arguments"].get("asset_name") == "CNC Milling Machine"
+        assert plan_calls[0]["arguments"].get("depreciation_amount") == pytest.approx(2500.0)
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

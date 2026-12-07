@@ -287,6 +287,7 @@ def _extract_facts_and_plan(
         "tax_amount": entities.get("tax_amount") or entities.get("printed_tax"),
         "tax_code": entities.get("tax_code"),
         "transaction_date": entities.get("transaction_date"),
+        **({"asset_name": entities.get("asset_name")} if entities.get("asset_name") else {}),
         **({"line_items": line_items[:12]} if has_split_lines and isinstance(line_items, list) else {}),
     }
     extracted_plan: List[Dict[str, Any]] = []
@@ -306,6 +307,9 @@ def _extract_facts_and_plan(
                 "credit_note_date", "return_date", "customer_id", "supplier_id",
                 "customer_name", "supplier_name", "invoice_id", "bill_id",
                 "useful_life_years", "depreciation_method",
+                "asset_id", "asset_name", "depreciation_amount",
+                "disposal_type", "disposal_amount", "name", "purchase_cost", "salvage_value",
+                "lender_name", "principal_amount", "interest_rate", "term_months",
             )
         }
         _synthesize_document_items(call_args, facts, tool_name)
