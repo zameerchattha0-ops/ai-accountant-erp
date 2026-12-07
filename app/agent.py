@@ -15226,8 +15226,14 @@ async def execute(
 
                 # ---- P1 SELF-CORRECTION REMEDIATION TURN (Swiss Cheese Layer 1) ----
                 # When a planned mutation fails execution, re-prompt the LLM
-                # grounded with the endpoint contract before marking FAILED.
-                if failed_results:
+                # grounded with the endpoint contract before marking FAILED — unless
+                # it is a deterministic business/period guard (e.g. already posted).
+                _layer1_prior_errors = [
+                    str(getattr(rf, "error", "") or "").strip()
+                    for rf in failed_results
+                    if getattr(rf, "error", None)
+                ]
+                if failed_results and not _is_non_recoverable_block(failed_results):
                     succeeded_summary = "\n".join([f"- Tool '{r.tool_name}' succeeded: {r.data}" for r in successful_results]) or "None"
                     failed_summary = "\n".join([f"- Tool '{r.tool_name}' failed with error: {r.error}" for r in failed_results])
 
@@ -15369,6 +15375,16 @@ async def execute(
 
                 else:
 
+                    _fallback_err = (
+
+                        _layer1_prior_errors[0]
+
+                        if "_layer1_prior_errors" in locals() and _layer1_prior_errors
+
+                        else "primary operation did not execute"
+
+                    )
+
                     required_failures.append(
 
                         ToolResult(
@@ -15377,7 +15393,7 @@ async def execute(
 
                             success=False,
 
-                            error="primary operation did not execute",
+                            error=_fallback_err,
 
                         )
 
@@ -15465,15 +15481,7 @@ async def execute(
                         )
 
                 # ---- AUTONOMOUS LLM RECOVERY TURN FOR REQUIRED MUTATIONS ----
-                _non_recoverable_business_block = bool(required_failures) and all(
-                    re.search(
-                        r"already been posted|nothing to depreciate|pick a later date|choose a later date|"
-                        r"already disposed|already written off|period is closed|closed accounting period",
-                        str(getattr(rf, "error", "") or ""),
-                        re.IGNORECASE,
-                    )
-                    for rf in required_failures
-                )
+                _non_recoverable_business_block = _is_non_recoverable_block(required_failures)
                 if (
                     required_failures
                     and not _non_recoverable_business_block
@@ -19815,3 +19823,18 @@ from app.agent_post_execution import (
     mutation_date as _mutation_date,
     user_input_required_question as _user_input_required_question,
 )
+
+
+_NON_RECOVERABLE_BLOCK_RE = re.compile(
+    r"already been posted|nothing to depreciate|pick a later date|choose a later date|"
+    r"already disposed|already written off|period is closed|closed accounting period",
+    re.IGNORECASE,
+)
+
+
+def _is_non_recoverable_block(rows: Sequence[Any]) -> bool:
+    """True when every failure is a deterministic business/period rule guard."""
+    return bool(rows) and all(
+        _NON_RECOVERABLE_BLOCK_RE.search(str(getattr(rf, "error", "") or ""))
+        for rf in rows
+    )

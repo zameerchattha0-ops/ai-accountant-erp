@@ -671,8 +671,10 @@ class TestLiveQaPolish20261207:
         import pathlib
 
         src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
+        assert "_is_non_recoverable_block" in src
         assert "_non_recoverable_business_block" in src
         assert "already been posted" in src
+        assert "_layer1_prior_errors" in src
         assert "_prior_primary_err" in src
 
 
