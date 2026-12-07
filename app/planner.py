@@ -875,6 +875,20 @@ _AMOUNT_PATTERNS = [
 
     ),
 
+    # Depreciation / impairment explicit amounts: "Depreciate CNC Milling Machine by 2,500 today"
+
+    re.compile(
+
+        r"\b(?:depreciat\w*|impair\w*|amortiz\w*)(?:\s+[^.\n]{1,80}?)?\s+by\s+(?:rs\.?\s*|pkr\s*)?"
+
+        + _NUM
+
+        + r"(?!\s*(?:%|percent|year|month|day))",
+
+        re.IGNORECASE,
+
+    ),
+
     # R4.9 — labelled amount cue: "AMOUNT 20,000", "amount: 15000",
 
     # "amount - 8000".  3+ digits so counts ("amount 2 items") never match.

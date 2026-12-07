@@ -367,7 +367,15 @@ async def _resolve_accumulated_depreciation_account(
                 if str(a.get("code") or "").startswith("1510-")
             ]
             if sub_siblings:
-                code = await account_repo.next_available_code(organization_id, "1510-006")
+                if hasattr(account_repo, "next_hierarchical_child_code"):
+                    try:
+                        code = await account_repo.next_hierarchical_child_code(
+                            organization_id, "1510", width=3
+                        )
+                    except Exception:
+                        code = await account_repo.next_available_code(organization_id, "1510-006")
+                else:
+                    code = await account_repo.next_available_code(organization_id, "1510-006")
             else:
                 code = await account_repo.next_available_code(organization_id, "1519")
             return await account_repo.create_account(

@@ -383,6 +383,22 @@ describe("ppeAssetAccountOptions", () => {
     expect(labels.some((l) => /abc technologies/i.test(l))).toBe(false);
   });
 
+  it("keeps hierarchical 1510-xxx PPE sub-ledgers while still excluding 1100-0001 party sub-ledgers", () => {
+    const hierarchical: Account[] = [
+      acct("a3", "1100", "Accounts Receivable", "ASSET"),
+      { ...acct("a4", "1100-0001", "abc technologies", "ASSET"), parent_account_id: "a3" },
+      acct("p1", "1510", "Property, Plant & Equipment", "ASSET"),
+      { ...acct("p1a", "1510-001", "Computer Equipment", "ASSET"), parent_account_id: "p1" },
+      { ...acct("p1b", "1510-002", "Other Equipment & Fixtures", "ASSET"), parent_account_id: "p1" },
+      { ...acct("p1c", "1510-005", "Accumulated Depreciation - Computer Equipment", "ASSET"), parent_account_id: "p1" },
+    ];
+    const labels = ppeAssetAccountOptions(hierarchical).map((o) => o.label);
+    expect(labels).toContain("1510-001 Computer Equipment");
+    expect(labels).toContain("1510-002 Other Equipment & Fixtures");
+    expect(labels).not.toContain("1100-0001 abc technologies");
+    expect(labels.some((l) => /accumulated/i.test(l))).toBe(false);
+  });
+
   it("excludes control accounts even when the name looks like PPE", () => {
     const control = { ...acct("c1", "1590", "Equipment Control", "ASSET"), is_control_account: true };
     expect(isPpeAccount(control)).toBe(false);

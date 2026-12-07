@@ -200,12 +200,13 @@ async def next_available_code(
             f"No free account code found near '{code}' after {max_probes} probes"
         )
 
-    # Non-numeric code: append/increment a numeric suffix.
+    # Non-numeric code: append/increment a numeric suffix, preserving zero-padding.
     match = re.match(r"^(.*?)(\d+)$", code)
     prefix, suffix = (match.group(1), match.group(2)) if match else (code, "0")
     base = int(suffix)
+    width = len(suffix)
     for delta in range(1, max_probes + 1):
-        candidate = f"{prefix}{base + delta}"
+        candidate = f"{prefix}{str(base + delta).zfill(width)}"
         if not await get_account_by_code(organization_id, code=candidate):
             return candidate
     raise ValueError(

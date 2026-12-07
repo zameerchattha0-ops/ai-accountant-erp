@@ -165,14 +165,34 @@ const NON_PPE_ASSET_KEYWORDS: readonly string[] = [
 ];
 
 /** True when the account can be a FIXED-ASSET (PPE) ledger. */
-export function isPpeAccount(account: Account): boolean {
+export function isPpeAccount(account: Account, allAccounts?: Account[]): boolean {
   if (account.account_type !== "ASSET") return false;
   // Control accounts (and their sub-ledgers, e.g. the 1100-0001 party rows)
   // are never a PPE heading.
   if (account.is_control_account) return false;
-  if (account.parent_account_id) return false;
   const name = (account.name ?? "").toLowerCase();
-  return !NON_PPE_ASSET_KEYWORDS.some((k) => name.includes(k));
+  if (NON_PPE_ASSET_KEYWORDS.some((k) => name.includes(k))) return false;
+  if (account.parent_account_id) {
+    // Exclude sub-ledgers under control/current-asset headings (e.g. 1100-0001 party rows,
+    // 1010-xxx banks), while allowing real PPE sub-ledgers under 15xx headings
+    // (e.g. 1510-001 Computer Equipment, 1510-002 Other Equipment & Fixtures).
+    if (allAccounts && allAccounts.length > 0) {
+      const byId = new Map(allAccounts.map((a) => [a.id, a]));
+      let cur: Account | undefined = byId.get(account.parent_account_id);
+      const seen = new Set<string>([account.id]);
+      while (cur) {
+        if (seen.has(cur.id)) break;
+        seen.add(cur.id);
+        if (cur.account_type !== "ASSET" || cur.is_control_account) return false;
+        const pName = (cur.name ?? "").toLowerCase();
+        if (NON_PPE_ASSET_KEYWORDS.some((k) => pName.includes(k))) return false;
+        cur = cur.parent_account_id ? byId.get(cur.parent_account_id) : undefined;
+      }
+      return true;
+    }
+    return /^15\d{2}[-/]/.test((account.code ?? "").trim());
+  }
+  return true;
 }
 
 /**
@@ -187,7 +207,7 @@ export function isPpeAccount(account: Account): boolean {
 export function ppeAssetAccountOptions(
   accounts: Account[]
 ): { value: string; label: string }[] {
-  return accountOptions(accounts.filter(isPpeAccount), "ASSET");
+  return accountOptions(accounts.filter((a) => isPpeAccount(a, accounts)), "ASSET");
 }
 
 /** The accumulated-depreciation picker: ASSET contra accounts only. */

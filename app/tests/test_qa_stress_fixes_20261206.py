@@ -564,6 +564,91 @@ class TestAgentRecoveryAndDepreciationGuard:
                 break
 
 
+class TestLiveQaPolish20261207:
+    def test_depreciate_by_amount_extracted_alongside_asset_name(self):
+        from app.planner import plan
+
+        p = plan("Depreciate CNC Milling Machine by 2,500 today")
+        assert p.intent == "record_asset_depreciation"
+        assert p.extracted_entities.get("asset_name") == "CNC Milling Machine"
+        assert p.extracted_entities.get("amount") == pytest.approx(2500.0)
+
+    def test_sanitize_compound_journal_promotes_narration_to_description(self):
+        from app.multi_item_disaggregator import (
+            build_compound_journal_from_entities,
+            sanitize_compound_journal_tool_args,
+        )
+
+        comp = build_compound_journal_from_entities({
+            "transaction_nature": "OTHER_INCOME",
+            "amount": 15000,
+            "payment_method": "CASH",
+            "transaction_date": "2026-12-07",
+            "item_description": "metal scrap and damaged packaging waste",
+        })
+        sanitized = sanitize_compound_journal_tool_args(comp)
+        assert sanitized.get("description")
+        assert "metal scrap" in sanitized["description"].lower()
+
+    def test_execution_failure_summary_includes_error_reason(self):
+        from app.agent_post_execution import execution_failure_summary
+        from app.models.schemas import ToolResult
+
+        summary = execution_failure_summary(
+            [ToolResult(tool_name="get_fixed_asset", success=True)],
+            [
+                ToolResult(
+                    tool_name="record_asset_depreciation",
+                    success=False,
+                    error="Nothing to depreciate for AST-000018 as of 2026-12-07. Choose a later date.",
+                )
+            ],
+            intent="record_asset_depreciation",
+        )
+        assert "Reason:" in summary
+        assert "Nothing to depreciate for AST-000018" in summary
+
+    @pytest.mark.asyncio
+    async def test_next_available_code_preserves_zero_padding_and_contra_uses_hierarchical(self, monkeypatch):
+        from app.repositories import account_repository as a_repo
+        from app.services import fixed_asset_service as fas
+
+        taken = {"1510-006"}
+
+        async def fake_by_code(org_id, *, code):
+            return {"code": code} if code in taken else None
+
+        monkeypatch.setattr(a_repo, "get_account_by_code", fake_by_code)
+        nxt = await a_repo.next_available_code(ORG_ID, "1510-006")
+        assert nxt == "1510-007"
+
+        parent_id = str(uuid.uuid4())
+        created_codes = []
+
+        async def fake_chart(org_id, account_type=None, limit=150):
+            return [
+                {"id": parent_id, "code": "1510", "name": "Property, Plant & Equipment", "account_type": "ASSET"},
+                {"id": str(uuid.uuid4()), "code": "1510-006", "name": "Accumulated Depreciation - Machinery & Equipment", "account_type": "ASSET"},
+            ]
+
+        async def fake_hier(org_id, parent_code, width=3):
+            return f"{parent_code}-007"
+
+        async def fake_create(**kw):
+            created_codes.append(kw["code"])
+            return {"id": str(uuid.uuid4()), **kw}
+
+        monkeypatch.setattr(a_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(a_repo, "next_hierarchical_child_code", fake_hier)
+        monkeypatch.setattr(a_repo, "create_account", fake_create)
+        res = await fas._resolve_accumulated_depreciation_account(
+            ORG_ID,
+            asset_name="Hydraulic Press",
+            asset_account_name="Non-Current Assets",
+        )
+        assert res is not None and created_codes == ["1510-007"]
+
+
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio
     async def test_preflight_skips_expense_category_gap_for_prepaid_insurance(self, monkeypatch):

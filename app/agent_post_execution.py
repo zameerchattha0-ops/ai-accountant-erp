@@ -171,6 +171,14 @@ def execution_failure_summary(
         parts.append(f"{intent} failed — nothing was recorded for it")
     else:
         parts.append(f"{', '.join(failed)} failed")
+    reasons = [
+        str(tr.error).strip().rstrip(".")
+        for tr in failed_results
+        if getattr(tr, "error", None) and str(tr.error).strip()
+    ]
+    if reasons:
+        deduped = list(dict.fromkeys(reasons))
+        parts.append("Reason: " + "; ".join(deduped)[:240])
     if succeeded:
         parts.append("completed before the failure: " + ", ".join(succeeded))
     return "Operation FAILED. " + ". ".join(parts) + "."

@@ -3273,6 +3273,13 @@ async def _deterministic_mutation_calls(
         comp_args["lines"] = await resolve_compound_lines_to_org_coa(
             organization_id, comp_args["lines"]
         )
+        if not str(comp_args.get("description") or "").strip():
+            comp_args["description"] = str(
+                comp_args.get("narration")
+                or entities.get("description")
+                or entities.get("item_description")
+                or "Compound journal entry"
+            ).strip()[:200]
         return [ToolCall(
             tool_name="create_compound_journal",
             arguments=sanitize_compound_journal_tool_args(comp_args),
@@ -16655,13 +16662,6 @@ async def resume_with_clarification(
                     "intent": _intent,
                     "extracted_entities": _ents,
                     "missing_fields": _missing,
-                    "is_consultative": True,
-                }),
-            )
-            await _update_status(session_id, ExecutionStatus.AWAITING_CLARIFICATION)
-            _prog_consult = None
-            try:
-                from app.conversational_manager import build_intent_progression
                 _prog_consult = build_intent_progression(
                     intent=_intent,
                     entities=_ents,
@@ -17573,6 +17573,14 @@ async def resume_with_clarification(
                     comp_dict["lines"] = await resolve_compound_lines_to_org_coa(
                         organization_id, comp_dict["lines"]
                     )
+                if not str(comp_dict.get("description") or "").strip():
+                    comp_dict["description"] = str(
+                        comp_dict.get("narration")
+                        or merged_entities.get("description")
+                        or merged_entities.get("item_description")
+                        or user_message
+                        or "Compound journal entry"
+                    ).strip()[:200]
                 single_hop_call = ToolCall(
                     tool_name="create_compound_journal",
                     arguments=sanitize_compound_journal_tool_args(comp_dict),
