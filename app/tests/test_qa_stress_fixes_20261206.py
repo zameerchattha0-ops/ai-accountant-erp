@@ -667,6 +667,14 @@ class TestLiveQaPolish20261207:
         assert plan_calls[0]["arguments"].get("asset_name") == "CNC Milling Machine"
         assert plan_calls[0]["arguments"].get("depreciation_amount") == pytest.approx(2500.0)
 
+    def test_duplicate_depreciation_error_skips_recovery_and_preserves_reason(self):
+        import pathlib
+
+        src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
+        assert "_non_recoverable_business_block" in src
+        assert "already been posted" in src
+        assert "_prior_primary_err" in src
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

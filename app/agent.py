@@ -15465,7 +15465,20 @@ async def execute(
                         )
 
                 # ---- AUTONOMOUS LLM RECOVERY TURN FOR REQUIRED MUTATIONS ----
-                if required_failures and _count_clarification_turns(prior_qa) < MODEL_MAX_CLARIFICATION_ROUNDS:
+                _non_recoverable_business_block = bool(required_failures) and all(
+                    re.search(
+                        r"already been posted|nothing to depreciate|pick a later date|choose a later date|"
+                        r"already disposed|already written off|period is closed|closed accounting period",
+                        str(getattr(rf, "error", "") or ""),
+                        re.IGNORECASE,
+                    )
+                    for rf in required_failures
+                )
+                if (
+                    required_failures
+                    and not _non_recoverable_business_block
+                    and _count_clarification_turns(prior_qa) < MODEL_MAX_CLARIFICATION_ROUNDS
+                ):
                     try:
                         rem_client = get_client()
                         if rem_client:
@@ -15515,6 +15528,7 @@ async def execute(
                                 thinking_off=True,
                             )
                             rem_trs = rem_out.get("tool_results", [])
+                            _pre_recovery_failures = list(required_failures)
                             if any(r.success for r in rem_trs) or (
                                 successful_results and not any(
                                     r.tool_name in _intent_tool_names(execution_plan.intent) and not r.success
@@ -15554,11 +15568,15 @@ async def execute(
                                             and all(tr is not r for r in required_failures)
                                         )
                                     else:
+                                        _prior_primary_err = next(
+                                            (str(pf.error) for pf in _pre_recovery_failures if getattr(pf, "error", None)),
+                                            "primary operation did not execute",
+                                        )
                                         required_failures.append(
                                             ToolResult(
                                                 tool_name=execution_plan.intent,
                                                 success=False,
-                                                error="primary operation did not execute",
+                                                error=_prior_primary_err,
                                             )
                                         )
                                 if not required_failures:
