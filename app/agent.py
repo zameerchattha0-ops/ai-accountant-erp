@@ -15294,19 +15294,20 @@ async def execute(
                         log.warning("agent.remediation_turn_failed", error=str(rem_exc)[:200])
 
                 if not successful_results:
+                    _clean_first_err = _strip_contract_grounding(first_error)
                     await _update_status(session_id, ExecutionStatus.FAILED)
 
                     await create_execution_result(
                         session_id=session_id,
                         result_data={
-                            "error": first_error,
+                            "error": _clean_first_err,
                             "tool": failed_results[0].tool_name if failed_results else (execution_plan.intent or "unknown"),
                             "failed_tools": [
-                                {"tool": tr.tool_name, "error": tr.error}
+                                {"tool": tr.tool_name, "error": _strip_contract_grounding(tr.error)}
                                 for tr in failed_results
                             ],
                         },
-                        summary=f"Error: {first_error}",
+                        summary=f"Error: {_clean_first_err}",
                         verification_status="FAILED",
                     )
 
@@ -15320,7 +15321,7 @@ async def execute(
                     return AgentResponse(
                         status=ExecutionStatus.FAILED,
                         execution_id=session_id,
-                        summary=f"Operation failed: {first_error}",
+                        summary=f"Operation failed: {_clean_first_err}",
                     )
 
             # Operation-level verification: a successful AUXILIARY step never
@@ -19838,3 +19839,14 @@ def _is_non_recoverable_block(rows: Sequence[Any]) -> bool:
         _NON_RECOVERABLE_BLOCK_RE.search(str(getattr(rf, "error", "") or ""))
         for rf in rows
     )
+
+
+def _strip_contract_grounding(raw_error: Any) -> str:
+    """Remove internal LLM endpoint-contract / cognitive-recovery instructions from user-facing errors."""
+    text = str(raw_error or "").strip()
+    if "\n[ENDPOINT CONTRACT" in text:
+        text = text.split("\n[ENDPOINT CONTRACT", 1)[0].strip()
+    elif "[ENDPOINT CONTRACT" in text:
+        text = text.split("[ENDPOINT CONTRACT", 1)[0].strip()
+    text = re.sub(r"^Tool\s+'[^']+'\s+failed\s+with\s+error:\s*", "", text, flags=re.IGNORECASE).strip()
+    return text.rstrip(".") + ("." if text and not text.endswith(("!", "?")) else "") if text else "unknown error"

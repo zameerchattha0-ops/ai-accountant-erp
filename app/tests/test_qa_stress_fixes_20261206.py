@@ -677,6 +677,15 @@ class TestLiveQaPolish20261207:
         assert "_layer1_prior_errors" in src
         assert "_prior_primary_err" in src
 
+        from app.agent import _strip_contract_grounding
+
+        cleaned = _strip_contract_grounding(
+            "Tool 'record_asset_depreciation' failed with error: Depreciation has already been posted for 2026-12-07..\n"
+            "[ENDPOINT CONTRACT for 'record_asset_depreciation']:\n- Required arguments: []"
+        )
+        assert cleaned == "Depreciation has already been posted for 2026-12-07."
+        assert "ENDPOINT CONTRACT" not in cleaned
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio
