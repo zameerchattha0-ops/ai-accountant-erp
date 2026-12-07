@@ -16662,6 +16662,13 @@ async def resume_with_clarification(
                     "intent": _intent,
                     "extracted_entities": _ents,
                     "missing_fields": _missing,
+                    "is_consultative": True,
+                }),
+            )
+            await _update_status(session_id, ExecutionStatus.AWAITING_CLARIFICATION)
+            _prog_consult = None
+            try:
+                from app.conversational_manager import build_intent_progression
                 _prog_consult = build_intent_progression(
                     intent=_intent,
                     entities=_ents,
