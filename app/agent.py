@@ -5159,7 +5159,15 @@ def _confirmation_summary(plan) -> str:
 
     entities = getattr(plan, "extracted_entities", None) or {}
 
-    bits: list = [f"record {plan.intent.replace('_', ' ')}"]
+    intent_label = str(plan.intent or "").replace("_", " ").strip()
+    if re.match(
+        r"^(record|create|post|update|delete|reverse|dispose|register|issue|pay|receive|transfer)\b",
+        intent_label,
+        re.IGNORECASE,
+    ):
+        bits: list = [intent_label]
+    else:
+        bits = [f"record {intent_label}"]
 
     amount = entities.get("amount")
 
@@ -15636,7 +15644,7 @@ async def execute(
                             "failed_operations": [
                                 {
                                     "tool": tr.tool_name,
-                                    "error": (tr.error or "")[:300],
+                                    "error": _strip_contract_grounding(tr.error)[:300],
                                 }
                                 for tr in required_failures
                             ],
@@ -16113,7 +16121,7 @@ async def execute(
 
                 remaining = "; ".join(
 
-                    f"{tr.tool_name} failed: {(tr.error or 'failed')[:120]}"
+                    f"{tr.tool_name} failed: {_strip_contract_grounding(tr.error)[:120]}"
 
                     for tr in _surface_failures
 
@@ -19822,6 +19830,7 @@ from app.agent_post_execution import (
     execution_failure_summary as _execution_failure_summary,
     extract_recorded_date as _extract_recorded_date,
     mutation_date as _mutation_date,
+    strip_contract_grounding as _strip_contract_grounding,
     user_input_required_question as _user_input_required_question,
 )
 
@@ -19839,14 +19848,3 @@ def _is_non_recoverable_block(rows: Sequence[Any]) -> bool:
         _NON_RECOVERABLE_BLOCK_RE.search(str(getattr(rf, "error", "") or ""))
         for rf in rows
     )
-
-
-def _strip_contract_grounding(raw_error: Any) -> str:
-    """Remove internal LLM endpoint-contract / cognitive-recovery instructions from user-facing errors."""
-    text = str(raw_error or "").strip()
-    if "\n[ENDPOINT CONTRACT" in text:
-        text = text.split("\n[ENDPOINT CONTRACT", 1)[0].strip()
-    elif "[ENDPOINT CONTRACT" in text:
-        text = text.split("[ENDPOINT CONTRACT", 1)[0].strip()
-    text = re.sub(r"^Tool\s+'[^']+'\s+failed\s+with\s+error:\s*", "", text, flags=re.IGNORECASE).strip()
-    return text.rstrip(".") + ("." if text and not text.endswith(("!", "?")) else "") if text else "unknown error"

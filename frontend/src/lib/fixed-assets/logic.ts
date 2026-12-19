@@ -162,7 +162,16 @@ const NON_PPE_ASSET_KEYWORDS: readonly string[] = [
   "savings",
   "petty",
   "deposit",
+  "clearing",
+  "suspense",
 ];
+
+function isNonPpeAssetName(rawName: string): boolean {
+  const name = rawName.toLowerCase();
+  if (NON_PPE_ASSET_KEYWORDS.some((k) => name.includes(k))) return true;
+  // Exclude "Current Assets" headers without excluding "Non-Current Assets".
+  return /\bcurrent asset/i.test(name) && !/\bnon[\s-]?current asset/i.test(name);
+}
 
 /** True when the account can be a FIXED-ASSET (PPE) ledger. */
 export function isPpeAccount(account: Account, allAccounts?: Account[]): boolean {
@@ -171,7 +180,7 @@ export function isPpeAccount(account: Account, allAccounts?: Account[]): boolean
   // are never a PPE heading.
   if (account.is_control_account) return false;
   const name = (account.name ?? "").toLowerCase();
-  if (NON_PPE_ASSET_KEYWORDS.some((k) => name.includes(k))) return false;
+  if (isNonPpeAssetName(name)) return false;
   if (account.parent_account_id) {
     // Exclude sub-ledgers under control/current-asset headings (e.g. 1100-0001 party rows,
     // 1010-xxx banks), while allowing real PPE sub-ledgers under 15xx headings
@@ -185,7 +194,7 @@ export function isPpeAccount(account: Account, allAccounts?: Account[]): boolean
         seen.add(cur.id);
         if (cur.account_type !== "ASSET" || cur.is_control_account) return false;
         const pName = (cur.name ?? "").toLowerCase();
-        if (NON_PPE_ASSET_KEYWORDS.some((k) => pName.includes(k))) return false;
+        if (isNonPpeAssetName(pName)) return false;
         cur = cur.parent_account_id ? byId.get(cur.parent_account_id) : undefined;
       }
       return true;

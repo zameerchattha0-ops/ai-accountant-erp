@@ -142,12 +142,31 @@ REQUIRED_VALUE_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CONTRACT_GROUNDING_RE = re.compile(
+    r"\s*(?:\[ENDPOINT CONTRACT\b|COGNITIVE RECOVERY INSTRUCTION\b).*",
+    re.IGNORECASE | re.DOTALL,
+)
+_TOOL_ERROR_PREFIX_RE = re.compile(r"^Tool\s+'[^']+'\s+failed\s+with\s+error:\s*", re.IGNORECASE)
+
+
+def strip_contract_grounding(raw_error: Any) -> str:
+    """Remove internal LLM endpoint-contract / cognitive-recovery instructions from user-facing errors."""
+    text = str(raw_error or "").strip()
+    text = _CONTRACT_GROUNDING_RE.sub("", text).strip()
+    text = _TOOL_ERROR_PREFIX_RE.sub("", text).strip()
+    if not text:
+        return "unknown error"
+    return text.rstrip(".") + ("" if text.endswith(("!", "?")) else ".")
+
 
 def user_input_required_question(failed: Sequence[ToolResult]) -> Optional[str]:
     """Clarification question when a failure demands a user-supplied required field."""
     for tr in failed or ():
-        text = str(tr.error or "").strip()
-        if not text or not REQUIRED_VALUE_ERROR_RE.search(text):
+        raw_text = str(tr.error or "").strip()
+        if not raw_text:
+            continue
+        text = strip_contract_grounding(raw_text)
+        if not REQUIRED_VALUE_ERROR_RE.search(text):
             continue
         return (
             "I could not record this yet — the records refused it and said the "
@@ -171,11 +190,14 @@ def execution_failure_summary(
         parts.append(f"{intent} failed — nothing was recorded for it")
     else:
         parts.append(f"{', '.join(failed)} failed")
-    reasons = [
-        str(tr.error).strip().rstrip(".")
-        for tr in failed_results
-        if getattr(tr, "error", None) and str(tr.error).strip()
-    ]
+    reasons = []
+    for tr in failed_results:
+        raw = getattr(tr, "error", None)
+        if not raw or not str(raw).strip():
+            continue
+        cleaned = strip_contract_grounding(raw).rstrip(".")
+        if cleaned and cleaned != "unknown error":
+            reasons.append(cleaned)
     if reasons:
         deduped = list(dict.fromkeys(reasons))
         parts.append("Reason: " + "; ".join(deduped)[:240])
@@ -248,7 +270,11 @@ def build_batch_breakdown(
             suffix = f" Dated {dated}." if dated else ""
             lines.append(f"  Document {i} ({tc.tool_name}): created.{suffix}")
         else:
-            err = (tr.error if tr is not None else "not executed") or "unknown error"
+            err = (
+                strip_contract_grounding(tr.error)
+                if tr is not None and tr.error
+                else "not executed"
+            )
             lines.append(f"  Document {i} ({tc.tool_name}): FAILED - {err}")
 
     succeeded = sum(1 for _, tr in mutations if tr is not None and tr.success)

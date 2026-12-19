@@ -678,6 +678,8 @@ class TestLiveQaPolish20261207:
         assert "_prior_primary_err" in src
 
         from app.agent import _strip_contract_grounding
+        from app.agent_post_execution import execution_failure_summary, user_input_required_question
+        from app.models.schemas import ToolResult
 
         cleaned = _strip_contract_grounding(
             "Tool 'record_asset_depreciation' failed with error: Depreciation has already been posted for 2026-12-07..\n"
@@ -685,6 +687,71 @@ class TestLiveQaPolish20261207:
         )
         assert cleaned == "Depreciation has already been posted for 2026-12-07."
         assert "ENDPOINT CONTRACT" not in cleaned
+
+        cleaned_recovery = _strip_contract_grounding(
+            "Tool 'record_asset_depreciation' failed with error: Period is closed.."
+            "COGNITIVE RECOVERY INSTRUCTION: Read the error and inspect your book state."
+        )
+        assert cleaned_recovery == "Period is closed."
+        assert "COGNITIVE RECOVERY INSTRUCTION" not in cleaned_recovery
+
+        summary = execution_failure_summary(
+            [],
+            [
+                ToolResult(
+                    tool_name="record_asset_depreciation",
+                    success=False,
+                    error=(
+                        "Tool 'record_asset_depreciation' failed with error: "
+                        "Depreciation has already been posted for 2026-12-07..\n"
+                        "[ENDPOINT CONTRACT for 'record_asset_depreciation']:\n- Required arguments: []"
+                    ),
+                )
+            ],
+            intent="record_asset_depreciation",
+        )
+        assert "ENDPOINT CONTRACT" not in summary
+        assert "COGNITIVE RECOVERY" not in summary
+        assert "Depreciation has already been posted for 2026-12-07" in summary
+
+        clar = user_input_required_question(
+            [
+                ToolResult(
+                    tool_name="record_asset_depreciation",
+                    success=False,
+                    error=(
+                        "Tool 'record_asset_depreciation' failed with error: "
+                        "Depreciation amount must be supplied by the user."
+                        "COGNITIVE RECOVERY INSTRUCTION: Retry with contract args."
+                    ),
+                )
+            ]
+        )
+        assert clar is not None
+        assert "COGNITIVE RECOVERY" not in clar
+        assert "Tool 'record_asset_depreciation'" not in clar
+
+    def test_confirmation_summary_no_duplicate_record_verb(self):
+        from types import SimpleNamespace
+        from app.agent import _confirmation_summary
+
+        plan = SimpleNamespace(
+            intent="record_asset_depreciation",
+            extracted_entities={"amount": 2500},
+            entity_name=None,
+            potential_tools=[],
+        )
+        msg = _confirmation_summary(plan)
+        assert msg == "Pending confirmation — record asset depreciation; amount 2,500 PKR."
+        assert "record record" not in msg.lower()
+
+        plan2 = SimpleNamespace(
+            intent="asset_purchase",
+            extracted_entities={"amount": 10000},
+            entity_name=None,
+            potential_tools=[],
+        )
+        assert _confirmation_summary(plan2) == "Pending confirmation — record asset purchase; amount 10,000 PKR."
 
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:

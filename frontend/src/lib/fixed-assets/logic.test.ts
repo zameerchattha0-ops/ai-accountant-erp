@@ -399,6 +399,24 @@ describe("ppeAssetAccountOptions", () => {
     expect(labels.some((l) => /accumulated/i.test(l))).toBe(false);
   });
 
+  it("excludes Current Assets and Clearing & Suspense headers while keeping Non-Current Assets and PPE sub-ledgers", () => {
+    const hierarchical: Account[] = [
+      acct("ca", "1000", "Current Assets", "ASSET"),
+      acct("clr", "1090", "Clearing & Suspense", "ASSET"),
+      { ...acct("ca1", "1090-001", "Misc Clearing Item", "ASSET"), parent_account_id: "clr" },
+      acct("nca", "1500", "Non-Current Assets", "ASSET"),
+      { ...acct("p1", "1510", "Property, Plant & Equipment", "ASSET"), parent_account_id: "nca" },
+      { ...acct("p1a", "1510-001", "Computer Equipment", "ASSET"), parent_account_id: "p1" },
+    ];
+    const labels = ppeAssetAccountOptions(hierarchical).map((o) => o.label);
+    expect(labels).not.toContain("1000 Current Assets");
+    expect(labels).not.toContain("1090 Clearing & Suspense");
+    expect(labels).not.toContain("1090-001 Misc Clearing Item");
+    expect(labels).toContain("1500 Non-Current Assets");
+    expect(labels).toContain("1510 Property, Plant & Equipment");
+    expect(labels).toContain("1510-001 Computer Equipment");
+  });
+
   it("excludes control accounts even when the name looks like PPE", () => {
     const control = { ...acct("c1", "1590", "Equipment Control", "ASSET"), is_control_account: true };
     expect(isPpeAccount(control)).toBe(false);
