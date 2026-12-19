@@ -202,6 +202,9 @@ async def _apply_rule(
     return []
 
 
+_PERIOD_RPC_MISSING = False
+
+
 async def _check_period_open(
     organization_id: uuid.UUID, transaction_date: str
 ) -> Optional[bool]:
@@ -209,6 +212,9 @@ async def _check_period_open(
 
     Returns True (open), False (closed/locked), or None (no period found).
     """
+    global _PERIOD_RPC_MISSING
+    if _PERIOD_RPC_MISSING:
+        return None
     from app.database import call_rpc
 
     try:
@@ -220,6 +226,8 @@ async def _check_period_open(
             period = result[0]
             status = period.get("status", "")
             return status == "OPEN"
-    except Exception:
-        pass
+    except Exception as exc:
+        err = str(exc)
+        if getattr(exc, "code", None) == "PGRST202" or "Could not find the function" in err or "404" in err:
+            _PERIOD_RPC_MISSING = True
     return None  # Cannot determine — let database trigger enforce

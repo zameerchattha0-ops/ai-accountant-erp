@@ -75,6 +75,8 @@ async def _load_permissions() -> List[Dict[str, Any]]:
             return _permissions_cache
         if getattr(exc, "code", None) == "PGRST106" or "Invalid schema: ai" in str(exc):
             log.warning("permissions.ai_schema_unexposed_using_defaults")
+            _permissions_cache = []
+            _permissions_cache_at = now
             return []
         raise
 

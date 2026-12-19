@@ -753,6 +753,81 @@ class TestLiveQaPolish20261207:
         )
         assert _confirmation_summary(plan2) == "Pending confirmation — record asset purchase; amount 10,000 PKR."
 
+    @pytest.mark.asyncio
+    async def test_execution_step_caches_order_per_session(self, monkeypatch):
+        from app import database as db
+
+        sid = uuid.uuid4()
+        fetch_calls = []
+        insert_orders = []
+
+        async def fake_fetch_many(table, **kwargs):
+            fetch_calls.append(table)
+            return [{"step_order": 3}]
+
+        async def fake_insert_one(table, data):
+            insert_orders.append(data["step_order"])
+            return {"id": str(uuid.uuid4()), "step_order": data["step_order"]}
+
+        monkeypatch.setattr(db, "fetch_many", fake_fetch_many)
+        monkeypatch.setattr(db, "insert_one", fake_insert_one)
+
+        await db.create_execution_step(session_id=sid, step_type="PLANNING", step_data={"a": 1})
+        await db.create_execution_step(session_id=sid, step_type="ROUTING", step_data={"b": 2})
+        await db.create_execution_step(session_id=sid, step_type="EXECUTION", step_data={"c": 3})
+
+        assert len(fetch_calls) == 1
+        assert insert_orders == [4, 5, 6]
+
+    @pytest.mark.asyncio
+    async def test_permissions_and_period_rpc_negative_cache(self, monkeypatch):
+        from app import permissions as perms
+        from app import validator as val
+        from app import database as db
+
+        perms._permissions_cache = None
+        perms._permissions_cache_at = 0.0
+        perm_calls = []
+
+        class FakePgrst106(Exception):
+            code = "PGRST106"
+
+        async def fake_fetch(*args, **kwargs):
+            perm_calls.append(1)
+            raise FakePgrst106("Invalid schema: ai")
+
+        monkeypatch.setattr(perms, "fetch_many", fake_fetch)
+        assert await perms._load_permissions() == []
+        assert await perms._load_permissions() == []
+        assert len(perm_calls) == 1
+
+        val._PERIOD_RPC_MISSING = False
+        rpc_calls = []
+
+        class FakePgrst202(Exception):
+            code = "PGRST202"
+
+        async def fake_rpc(*args, **kwargs):
+            rpc_calls.append(1)
+            raise FakePgrst202("Could not find the function public.get_period_for_date")
+
+        monkeypatch.setattr(db, "call_rpc", fake_rpc)
+        assert await val._check_period_open(uuid.uuid4(), "2026-12-19") is None
+        assert await val._check_period_open(uuid.uuid4(), "2026-12-19") is None
+        assert len(rpc_calls) == 1
+
+    def test_migration_108_syncs_depreciation_reversal(self):
+        import pathlib
+
+        sql = pathlib.Path(__file__).resolve().parents[2].joinpath(
+            "database", "migrations", "108_reverse_journal_sync_depreciation.sql"
+        ).read_text(encoding="utf-8")
+        assert "CREATE OR REPLACE FUNCTION public.reverse_journal_entry" in sql
+        assert "from public.asset_depreciation_schedules" in sql
+        assert "delete from public.asset_depreciation_schedules" in sql
+        assert "accumulated_depreciation = greatest(" in sql
+        assert "insert into public.asset_transactions" in sql
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

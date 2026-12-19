@@ -732,15 +732,18 @@ async def create_execution_step(
         _session_step_locks[session_key] = asyncio.Lock()
 
     async with _session_step_locks[session_key]:
-        existing = await fetch_many(
-            "ai_execution_steps",
-            filters={"execution_session_id": session_key},
-            select="step_order",
-            order="step_order.desc",
-            limit=1,
-        )
-        db_last_order = existing[0].get("step_order") or 0 if existing else 0
-        next_order = max(db_last_order + 1, _session_step_orders.get(session_key, 0) + 1)
+        if session_key in _session_step_orders:
+            next_order = _session_step_orders[session_key] + 1
+        else:
+            existing = await fetch_many(
+                "ai_execution_steps",
+                filters={"execution_session_id": session_key},
+                select="step_order",
+                order="step_order.desc",
+                limit=1,
+            )
+            db_last_order = existing[0].get("step_order") or 0 if existing else 0
+            next_order = db_last_order + 1
         _session_step_orders[session_key] = next_order
 
         # P1-⑤: the cross-turn evidence memo rides this payload and must arrive
@@ -767,6 +770,7 @@ async def create_execution_step(
                 },
             )
         except Exception as exc:
+            _session_step_orders.pop(session_key, None)
             log.warning("database.create_step_failed_fallback", error=str(exc)[:200])
             return {"id": str(uuid.uuid4()), "status": status}
 
@@ -1143,9 +1147,12 @@ async def create_execution_result(
     # P2-⑪: attach this request's phase-timing mirror (structlog timing
     # data is lost on Vercel — these land in result_payload.timings so the
     # forensic baseline can be scored from SQL after every change).
+    global _AI_SCHEMA_AVAILABLE
     timings = REQUEST_TIMINGS.get()
     if timings and isinstance(result_data, dict):
         result_data = {**result_data, "timings": dict(timings)}
+    if _AI_SCHEMA_AVAILABLE is False and "ai_execution_results" not in _PUBLIC_AI_VIEWS:
+        return {"id": str(uuid.uuid4()), "status": status, "summary": summary}
     try:
         return await insert_one(
             "ai_execution_results",
@@ -1161,6 +1168,8 @@ async def create_execution_result(
             },
         )
     except Exception as exc:
+        if _is_ai_schema_unexposed(exc):
+            _AI_SCHEMA_AVAILABLE = False
         log.warning("database.create_result_failed_fallback", error=str(exc)[:200])
         return {"id": str(uuid.uuid4()), "status": status, "summary": summary}
 
