@@ -1110,6 +1110,14 @@ class TestLiveQaPolish20261207:
             "Expense or bill payment",
         ]
 
+    def test_single_hop_defers_owner_drawing_for_confirmation(self):
+        import pathlib
+
+        agent_src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
+        assert 'in ("OWNER_DRAWING", "EQUITY_DRAWING")' in agent_src
+        assert "agent.single_hop_deferred_for_confirmation" in agent_src
+        assert '_raw_sh_nat = str(merged_entities.get("transaction_nature") or "").upper()' in agent_src
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

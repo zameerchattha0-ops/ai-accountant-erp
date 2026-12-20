@@ -146,6 +146,23 @@ function renderProseWithLinks(text: string) {
       const parts = trimmed.split(linkTokenRe);
       const hasLinks = parts.some((p) => linkExtractRe.test(p));
       if (!hasLinks) {
+        const headingMatch = trimmed.match(/^#{1,6}\s+(.+)$/);
+        if (headingMatch) {
+          return (
+            <h4 key={lineIdx} className="font-semibold text-text-primary">
+              {renderInlineMarkdown(headingMatch[1])}
+            </h4>
+          );
+        }
+        const bulletMatch = trimmed.match(/^[-*]\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={lineIdx} className="flex items-start gap-1.5 pl-1">
+              <span className="text-text-muted leading-5">•</span>
+              <span className="flex-1">{renderInlineMarkdown(bulletMatch[1])}</span>
+            </div>
+          );
+        }
         const cleaned = mdToDisplayText(trimmed);
         return cleaned ? (
           <p key={lineIdx} className="whitespace-pre-line">

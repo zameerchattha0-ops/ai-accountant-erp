@@ -17963,6 +17963,21 @@ async def resume_with_clarification(
                             pass
                     single_hop_call = ToolCall(tool_name="update_document_status", arguments=_status_args)
 
+            if single_hop_call is not None and (
+                str(merged_entities.get("transaction_nature") or "").upper()
+                in ("OWNER_DRAWING", "EQUITY_DRAWING")
+            ):
+                # Owner drawings post equity withdrawals directly to the GL:
+                # always route through execute() so transaction_date is resolved
+                # cleanly and Phase 5 enforces user confirmation before posting.
+                log.info(
+                    "agent.single_hop_deferred_for_confirmation",
+                    session_id=str(session_id),
+                    intent=intent,
+                    tool=single_hop_call.tool_name,
+                )
+                single_hop_call = None
+
             if single_hop_call is not None:
                 _sh_review_block = await _single_hop_treatment_review_gate(
                     organization_id=organization_id,
@@ -18173,13 +18188,25 @@ async def resume_with_clarification(
                     _completed_ld = None
                     try:
                         from app.living_draft import build_living_draft
-                        _c_nature = "COMPOUND" if (
-                            intent in ("create_compound_journal", "split_transaction", "compound_journal")
-                            or (isinstance(merged_entities.get("line_items"), list) and len(merged_entities["line_items"]) > 1)
-                        ) else merged_entities.get("transaction_nature")
+                        _raw_sh_nat = str(merged_entities.get("transaction_nature") or "").upper()
+                        _c_nature = (
+                            _raw_sh_nat
+                            if _raw_sh_nat in ("OWNER_DRAWING", "EQUITY_DRAWING")
+                            else (
+                                "COMPOUND"
+                                if (
+                                    intent in ("create_compound_journal", "split_transaction", "compound_journal")
+                                    or (isinstance(merged_entities.get("line_items"), list) and len(merged_entities["line_items"]) > 1)
+                                )
+                                else merged_entities.get("transaction_nature")
+                            )
+                        )
+                        _c_ents = dict(merged_entities)
+                        if single_hop_call.arguments.get("transaction_date"):
+                            _c_ents["transaction_date"] = str(single_hop_call.arguments["transaction_date"])[:10]
                         _c_ld_obj = build_living_draft(
                             intent=intent,
-                            entities=merged_entities,
+                            entities=_c_ents,
                             missing_fields=[],
                             nature=_c_nature,
                             session_phase="COMPLETED",
