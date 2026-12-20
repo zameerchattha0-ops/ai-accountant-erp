@@ -149,8 +149,12 @@ def _is_retryable_transport(exc: BaseException) -> bool:
 _PUBLIC_AI_VIEWS = frozenset({
     "ai_execution_sessions",
     "ai_execution_steps",
+    "ai_execution_results",
     "ai_clarifications",
     "ai_confirmations",
+    "ai_org_preferences",
+    "ai_permissions",
+    "ai_validation_rules",
     "ai_tools",
     "ai_tool_calls",
 })

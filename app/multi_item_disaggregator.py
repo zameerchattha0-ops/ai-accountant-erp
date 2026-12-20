@@ -1057,6 +1057,20 @@ async def disaggregate_conversational_items(
     if not llm_enabled:
         return _disaggregate_deterministic(user_message, entities, default_currency)
 
+    # Single-item fixed-asset lifecycle commands never decompose into multi-item
+    # purchase/sale line items; skip the LLM round-trip when there is no
+    # multi-item separator.
+    _msg_l = (user_message or "").strip().lower()
+    if (
+        re.search(r"\b(?:depreciat|amortiz|impair|revalu|write[- ]?off|dispos)", _msg_l)
+        and not re.search(r"\b(?:and|plus|also)\b|[+&;]", _msg_l)
+    ):
+        return MultiItemDisaggregationResult(
+            is_composite=False,
+            total_amount=float((entities or {}).get("amount") or 0.0),
+            line_items=[],
+        )
+
     try:
         if client is None:
             from app.ai_orchestrator import get_client

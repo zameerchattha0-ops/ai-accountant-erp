@@ -215,17 +215,29 @@ async def _check_period_open(
     global _PERIOD_RPC_MISSING
     if _PERIOD_RPC_MISSING:
         return None
-    from app.database import call_rpc
+    from app.database import call_rpc, fetch_one
 
     try:
-        result = await call_rpc(
+        period_id = await call_rpc(
             "get_period_for_date",
-            params={"p_date": transaction_date, "p_org_id": str(organization_id)},
+            params={"p_org": str(organization_id), "p_date": transaction_date},
         )
-        if result and isinstance(result, list) and len(result) > 0:
-            period = result[0]
-            status = period.get("status", "")
-            return status == "OPEN"
+        if not period_id:
+            return None
+        if isinstance(period_id, list):
+            if not period_id:
+                return None
+            row = period_id[0]
+            if isinstance(row, dict) and "status" in row:
+                return row.get("status") == "OPEN"
+            period_id = row
+        period = await fetch_one(
+            "accounting_periods",
+            filters={"id": str(period_id), "organization_id": str(organization_id)},
+            select="status",
+        )
+        if period and "status" in period:
+            return period.get("status") == "OPEN"
     except Exception as exc:
         err = str(exc)
         if getattr(exc, "code", None) == "PGRST202" or "Could not find the function" in err or "404" in err:

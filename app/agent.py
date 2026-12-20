@@ -9398,7 +9398,7 @@ async def execute(
             if _li_needs_enrichment:
                 try:
                     from app.multi_item_disaggregator import disaggregate_conversational_items
-                    if _early_disagg and _early_disagg.is_composite:
+                    if _early_disagg is not None:
                         _disagg_res = _early_disagg
                     else:
                         _disagg_res = await disaggregate_conversational_items(
@@ -13523,7 +13523,12 @@ async def execute(
                         line_items=_ent_tax.get("line_items") or [],
                         is_fixed_asset=_is_fa,
                     )
-                    await _log_step(session_id, "STATUTORY_TAX_AUDIT", _audit_res.to_dict())
+                    _audit_payload = (
+                        _audit_res.model_dump()
+                        if hasattr(_audit_res, "model_dump")
+                        else _audit_res.to_dict()
+                    )
+                    await _log_step(session_id, "STATUTORY_TAX_AUDIT", _audit_payload)
                     if _audit_res.statutory_warnings or _audit_res.section_73_violation:
                         _warn_text = "\n".join(f"[STATUTORY NOTICE] {w}" for w in _audit_res.statutory_warnings)
                         if _disclosure:

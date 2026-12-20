@@ -874,6 +874,51 @@ class TestLiveQaPolish20261207:
         )
         assert vercel_cfg.get("regions") == ["icn1"]
 
+    @pytest.mark.asyncio
+    async def test_period_check_uses_scalar_uuid_and_disaggregator_skips_lifecycle(self, monkeypatch):
+        from app import database as db
+        from app import validator as val
+        from app.multi_item_disaggregator import disaggregate_conversational_items
+
+        seen_params = {}
+        period_id = str(uuid.uuid4())
+        val._PERIOD_RPC_MISSING = False
+
+        async def fake_rpc(name, params=None):
+            seen_params["name"] = name
+            seen_params["params"] = params
+            return period_id
+
+        async def fake_fetch_one(table, filters=None, select="*"):
+            assert table == "accounting_periods"
+            assert filters["id"] == period_id
+            return {"status": "OPEN"}
+
+        monkeypatch.setattr(db, "call_rpc", fake_rpc)
+        monkeypatch.setattr(db, "fetch_one", fake_fetch_one)
+        assert await val._check_period_open(uuid.uuid4(), "2026-12-20") is True
+        assert seen_params["name"] == "get_period_for_date"
+        assert "p_org" in seen_params["params"] and "p_date" in seen_params["params"]
+
+        class _BoomClient:
+            async def generate_text_light(self, *args, **kwargs):
+                raise AssertionError("LLM must not be called for single-item depreciation")
+
+        res = await disaggregate_conversational_items(
+            "Depreciate CNC Milling Machine by 2,500 on 2026-12-07",
+            entities={"amount": 2500.0},
+            client=_BoomClient(),
+        )
+        assert res.is_composite is False
+        assert res.line_items == []
+
+        assert {
+            "ai_execution_results",
+            "ai_org_preferences",
+            "ai_permissions",
+            "ai_validation_rules",
+        }.issubset(db._PUBLIC_AI_VIEWS)
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

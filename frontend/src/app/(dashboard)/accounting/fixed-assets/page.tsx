@@ -770,8 +770,10 @@ export default function FixedAssetsPage() {
       >
         <div className="space-y-4">
           <div>
-            <label className="text-xs font-medium text-text-secondary">Name *</label>
+            <label htmlFor="fa-name" className="text-xs font-medium text-text-secondary">Name *</label>
             <input
+              id="fa-name"
+              name="name"
               className={`${inputCls} mt-1.5`}
               value={form.name}
               autoFocus
@@ -781,7 +783,7 @@ export default function FixedAssetsPage() {
           </div>
           <div>
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-category" className="text-xs font-medium text-text-secondary">
                 Category
               </label>
               <button
@@ -797,6 +799,8 @@ export default function FixedAssetsPage() {
               </button>
             </div>
             <select
+              id="fa-category"
+              name="category_id"
               className={`${inputCls} mt-1.5`}
               value={form.category_id}
               onChange={(e) => handleCategoryChange(e.target.value)}
@@ -818,10 +822,12 @@ export default function FixedAssetsPage() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-purchase-cost" className="text-xs font-medium text-text-secondary">
                 Purchase cost *
               </label>
               <input
+                id="fa-purchase-cost"
+                name="purchase_cost"
                 className={`${inputCls} mt-1.5`}
                 inputMode="decimal"
                 value={form.purchase_cost}
@@ -830,10 +836,12 @@ export default function FixedAssetsPage() {
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-purchase-date" className="text-xs font-medium text-text-secondary">
                 Purchase date
               </label>
               <input
+                id="fa-purchase-date"
+                name="purchase_date"
                 className={`${inputCls} mt-1.5`}
                 type="date"
                 value={form.purchase_date}
@@ -845,10 +853,12 @@ export default function FixedAssetsPage() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-payment-method" className="text-xs font-medium text-text-secondary">
                 Payment method
               </label>
               <select
+                id="fa-payment-method"
+                name="payment_method"
                 className={`${inputCls} mt-1.5`}
                 value={form.payment_method}
                 onChange={(e) =>
@@ -863,10 +873,12 @@ export default function FixedAssetsPage() {
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-supplier" className="text-xs font-medium text-text-secondary">
                 Supplier{form.payment_method === "CREDIT" ? " *" : ""}
               </label>
               <input
+                id="fa-supplier"
+                name="supplier_name"
                 className={`${inputCls} mt-1.5`}
                 value={form.supplier_name}
                 onChange={(e) =>
@@ -882,10 +894,12 @@ export default function FixedAssetsPage() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-useful-life" className="text-xs font-medium text-text-secondary">
                 Useful life (years)
               </label>
               <input
+                id="fa-useful-life"
+                name="useful_life_years"
                 className={`${inputCls} mt-1.5`}
                 inputMode="numeric"
                 value={form.useful_life_years}
@@ -896,10 +910,12 @@ export default function FixedAssetsPage() {
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-dep-method" className="text-xs font-medium text-text-secondary">
                 Depreciation method
               </label>
               <select
+                id="fa-dep-method"
+                name="depreciation_method"
                 className={`${inputCls} mt-1.5`}
                 value={form.depreciation_method}
                 onChange={(e) =>
@@ -915,10 +931,12 @@ export default function FixedAssetsPage() {
             </div>
           </div>
           <div>
-            <label className="text-xs font-medium text-text-secondary">
+            <label htmlFor="fa-salvage-value" className="text-xs font-medium text-text-secondary">
               Salvage value
             </label>
             <input
+              id="fa-salvage-value"
+              name="salvage_value"
               className={`${inputCls} mt-1.5`}
               inputMode="decimal"
               value={form.salvage_value}
@@ -930,10 +948,12 @@ export default function FixedAssetsPage() {
           </div>
           <div className="grid grid-cols-3 gap-4">
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-asset-account" className="text-xs font-medium text-text-secondary">
                 Asset account
               </label>
               <select
+                id="fa-asset-account"
+                name="asset_account_id"
                 className={`${inputCls} mt-1.5`}
                 value={form.asset_account_id}
                 onChange={(e) =>
@@ -960,10 +980,12 @@ export default function FixedAssetsPage() {
               )}
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-dep-expense-account" className="text-xs font-medium text-text-secondary">
                 Depreciation expense
               </label>
               <select
+                id="fa-dep-expense-account"
+                name="depreciation_expense_account_id"
                 className={`${inputCls} mt-1.5`}
                 value={form.depreciation_expense_account_id}
                 onChange={(e) =>
@@ -982,10 +1004,12 @@ export default function FixedAssetsPage() {
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-accum-dep-account" className="text-xs font-medium text-text-secondary">
                 Accumulated depreciation
               </label>
               <select
+                id="fa-accum-dep-account"
+                name="accumulated_depreciation_account_id"
                 className={`${inputCls} mt-1.5`}
                 value={form.accumulated_depreciation_account_id}
                 onChange={(e) =>
@@ -1005,10 +1029,12 @@ export default function FixedAssetsPage() {
             </div>
           </div>
           <div>
-            <label className="text-xs font-medium text-text-secondary">
+            <label htmlFor="fa-description" className="text-xs font-medium text-text-secondary">
               Description
             </label>
             <textarea
+              id="fa-description"
+              name="description"
               className={`${inputCls} mt-1.5`}
               rows={2}
               value={form.description}
@@ -1249,10 +1275,12 @@ export default function FixedAssetsPage() {
             />
           </div>
           <div>
-            <label className="text-xs font-medium text-text-secondary">
+            <label htmlFor="fa-dispose-gain-loss-account" className="text-xs font-medium text-text-secondary">
               Gain / loss account (optional)
             </label>
             <select
+              id="fa-dispose-gain-loss-account"
+              name="gain_loss_account_id"
               className={`${inputCls} mt-1.5`}
               value={disposeForm.gain_loss_account_id}
               onChange={(e) =>
@@ -1407,10 +1435,12 @@ export default function FixedAssetsPage() {
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-cat-asset-account" className="text-xs font-medium text-text-secondary">
                 Asset account
               </label>
               <select
+                id="fa-cat-asset-account"
+                name="default_asset_account_id"
                 className={`${inputCls} mt-1.5`}
                 value={catForm.default_asset_account_id}
                 onChange={(e) =>
@@ -1436,10 +1466,12 @@ export default function FixedAssetsPage() {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-cat-dep-expense-account" className="text-xs font-medium text-text-secondary">
                 Depreciation expense
               </label>
               <select
+                id="fa-cat-dep-expense-account"
+                name="default_depreciation_expense_account_id"
                 className={`${inputCls} mt-1.5`}
                 value={catForm.default_depreciation_expense_account_id}
                 onChange={(e) =>
@@ -1458,10 +1490,12 @@ export default function FixedAssetsPage() {
               </select>
             </div>
             <div>
-              <label className="text-xs font-medium text-text-secondary">
+              <label htmlFor="fa-cat-accum-dep-account" className="text-xs font-medium text-text-secondary">
                 Accumulated depreciation
               </label>
               <select
+                id="fa-cat-accum-dep-account"
+                name="default_accumulated_depreciation_account_id"
                 className={`${inputCls} mt-1.5`}
                 value={catForm.default_accumulated_depreciation_account_id}
                 onChange={(e) =>
