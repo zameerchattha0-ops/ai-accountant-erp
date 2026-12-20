@@ -5153,21 +5153,24 @@ def _reasoning_disclosure(reasoning) -> str:
 
 
 
-def _confirmation_summary(plan) -> str:
+def _confirmation_summary(plan, *, document_type: Optional[str] = None) -> str:
 
     """Human-readable disclosure of what approval will execute."""
 
     entities = getattr(plan, "extracted_entities", None) or {}
 
-    intent_label = str(plan.intent or "").replace("_", " ").strip()
-    if re.match(
-        r"^(record|create|post|update|delete|reverse|dispose|register|issue|pay|receive|transfer)\b",
-        intent_label,
-        re.IGNORECASE,
-    ):
-        bits: list = [intent_label]
+    if document_type and "transaction draft voucher" not in document_type.lower():
+        bits: list = [document_type]
     else:
-        bits = [f"record {intent_label}"]
+        intent_label = str(plan.intent or "").replace("_", " ").strip()
+        if re.match(
+            r"^(record|create|post|update|delete|reverse|dispose|register|issue|pay|receive|transfer)\b",
+            intent_label,
+            re.IGNORECASE,
+        ):
+            bits = [intent_label]
+        else:
+            bits = [f"record {intent_label}"]
 
     amount = entities.get("amount")
 
@@ -8233,6 +8236,7 @@ async def execute(
                     # next turn routes with certainty.
 
                     _clarify_q = str(_route_audit.get("question") or "").strip()
+                    _clarify_opts = _route_audit.get("options") or None
 
                     try:
 
@@ -8243,6 +8247,8 @@ async def execute(
                             question=_clarify_q,
 
                             required_fields=["resolution"],
+
+                            options=_clarify_opts,
 
                         )
 
@@ -8275,6 +8281,8 @@ async def execute(
                         question=_clarify_q[:1500],
 
                         required_information=["resolution"],
+
+                        options=_clarify_opts,
 
                         requires_user_input=True,
 
@@ -13766,6 +13774,23 @@ async def execute(
             except Exception:
                 pass
 
+            _conf_impact_lines = None
+            if _conf_ld and isinstance(_conf_ld.get("voucher_preview"), list) and _conf_ld["voucher_preview"]:
+                from app.models.schemas import AccountingImpactLine as _AILine
+                _built_impact = []
+                for _vp in _conf_ld["voucher_preview"]:
+                    if isinstance(_vp, dict) and str(_vp.get("account_name") or "").strip():
+                        _dv = float(_vp.get("debit") or 0.0)
+                        _cv = float(_vp.get("credit") or 0.0)
+                        _built_impact.append(_AILine(
+                            account=str(_vp["account_name"]).strip(),
+                            debit=_dv if _dv > 0 else None,
+                            credit=_cv if _cv > 0 else None,
+                            description=str(_vp.get("description") or "").strip() or None,
+                        ))
+                if _built_impact:
+                    _conf_impact_lines = _built_impact
+
             return AgentResponse(
 
                 status=ExecutionStatus.AWAITING_CONFIRMATION,
@@ -13774,7 +13799,12 @@ async def execute(
 
                 action=execution_plan.intent,
 
-                summary=_disclosure or _confirmation_summary(execution_plan),
+                summary=_disclosure or _confirmation_summary(
+                    execution_plan,
+                    document_type=(_conf_ld or {}).get("document_type"),
+                ),
+
+                accounting_impact=_conf_impact_lines,
 
                 confirmation_required=True,
 

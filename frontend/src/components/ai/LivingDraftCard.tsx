@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Brain,
 } from "lucide-react";
+import { formatCurrency } from "@/lib/utils/currency";
 import { cn } from "@/lib/utils/cn";
 import type {
   LivingDraft,
@@ -23,6 +24,7 @@ interface LivingDraftCardProps {
   draft: LivingDraft;
   className?: string;
   defaultExpanded?: boolean;
+  hidePrimaryAction?: boolean;
   onAction?: (actionType: string, payload: Record<string, unknown>) => void;
   disabled?: boolean;
 }
@@ -31,11 +33,18 @@ export default function LivingDraftCard({
   draft,
   className,
   defaultExpanded = true,
+  hidePrimaryAction = false,
   onAction,
   disabled = false,
 }: LivingDraftCardProps) {
+  const initialReady =
+    draft?.status === "ready_for_confirmation" ||
+    draft?.status === "posted" ||
+    draft?.progression_stage === "ready_for_execution" ||
+    draft?.progression_stage === "posted";
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
-  const [showProvisionalEntries, setShowProvisionalEntries] = useState(false);
+  const [showProvisionalEntries, setShowProvisionalEntries] = useState(initialReady);
+  const [pendingConfirmBtn, setPendingConfirmBtn] = useState<ActionButtonType | null>(null);
 
   // Extract interactive controls if attached
   const artifact = draft?.interactive_artifact;
@@ -89,16 +98,14 @@ export default function LivingDraftCard({
 
   const formattedAmount =
     typeof draft.total_amount === "number"
-      ? `PKR ${draft.total_amount.toLocaleString("en-PK", {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        })}`
+      ? formatCurrency(draft.total_amount, draft.currency || "PKR")
       : "Amount Pending";
 
   const handleButtonClick = (btn: ActionButtonType) => {
     if (disabled) return;
     if (btn.requires_confirmation && btn.confirmation_message) {
-      if (!window.confirm(btn.confirmation_message)) return;
+      setPendingConfirmBtn(btn);
+      return;
     }
     onAction?.("trigger_button", { action_id: btn.action_id });
   };
@@ -363,10 +370,44 @@ export default function LivingDraftCard({
             </div>
           )}
 
+          {/* Inline Confirmation Strip (replaces native window.confirm) */}
+          {pendingConfirmBtn && (
+            <div
+              role="region"
+              aria-live="polite"
+              className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs text-amber-900"
+            >
+              <span>{pendingConfirmBtn.confirmation_message}</span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPendingConfirmBtn(null)}
+                  className="px-2.5 py-1 rounded-lg bg-bg-surface border border-border-default text-text-secondary hover:bg-bg-muted"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    const actionId = pendingConfirmBtn.action_id;
+                    setPendingConfirmBtn(null);
+                    onAction?.("trigger_button", { action_id: actionId });
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-ai-600 text-white font-semibold hover:bg-ai-700 disabled:opacity-50"
+                >
+                  Post Entry
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Action Buttons (e.g. Post to Ledger, Modify) */}
           {btnCtrl?.buttons && btnCtrl.buttons.length > 0 && (
             <div className="pt-2 flex items-center justify-end gap-2 border-t border-border-subtle">
-              {btnCtrl.buttons.map((btn) => {
+              {btnCtrl.buttons
+                .filter((btn) => !(hidePrimaryAction && btn.action_id === "post_to_ledger"))
+                .map((btn) => {
                 const isBtnDisabled = disabled || !btn.enabled;
                 const isPostedBtn =
                   btn.action_id === "post_to_ledger" &&

@@ -150,7 +150,7 @@ def format_compound_journal_summary(
             f"* **Total Amount:** **Rs. {tot:,.2f}**\n"
             f"* **Classification:** Owner Drawing (Equity Withdrawal)\n"
             f"* **Status:** Posted to General Ledger\n\n"
-            f"[View in General Ledger →](/accounting/journal)"
+            f"[View in General Ledger →](/accounting/journal) | [Reverse entry](/accounting/journal)"
         )
     if n_lines <= 1 and not capitalized_assets:
         desc = str(entities.get("item_description") or entities.get("description") or "").strip()
@@ -161,7 +161,7 @@ def format_compound_journal_summary(
             f"{desc_line}"
             f"* **Total Amount:** **Rs. {tot:,.2f}**\n"
             f"* **Status:** Posted to General Ledger\n\n"
-            f"[View in General Ledger →](/accounting/journal)"
+            f"[View in General Ledger →](/accounting/journal) | [Reverse entry](/accounting/journal)"
         )
     fa_summary = ""
     if capitalized_assets:
@@ -178,7 +178,7 @@ def format_compound_journal_summary(
         f"* **Status:** Posted to General Ledger"
         + (" & Fixed Assets Register" if capitalized_assets else "")
         + "\n\n"
-        f"[View in General Ledger →](/accounting/journal)"
+        f"[View in General Ledger →](/accounting/journal) | [Reverse entry](/accounting/journal)"
         + (" | [View in Fixed Assets →](/accounting/fixed-assets)" if capitalized_assets else "")
     )
 

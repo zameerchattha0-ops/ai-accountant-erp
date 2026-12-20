@@ -1068,6 +1068,48 @@ class TestLiveQaPolish20261207:
         )
         assert "up to PKR 250,000" in " ".join(fa_150k.compliance_notes)
 
+        # 10. _confirmation_summary uses human-friendly document_type when provided
+        from app.agent import _confirmation_summary
+        plan_obj = SimpleNamespace(
+            intent="create_compound_journal",
+            extracted_entities={"amount": 50000.0},
+            entity_name=None,
+            potential_tools=["create_compound_journal"],
+        )
+        assert _confirmation_summary(plan_obj, document_type="Cash Withdrawal Voucher (Owner's Drawing)") == (
+            "Pending confirmation — Cash Withdrawal Voucher (Owner's Drawing); amount 50,000 PKR."
+        )
+
+    @pytest.mark.asyncio
+    async def test_router_clarify_emits_tappable_options(self, monkeypatch):
+        from app import config
+        from app.analytics_agent import route_message
+
+        monkeypatch.setattr(
+            config,
+            "get_settings",
+            lambda: SimpleNamespace(llm_router_enabled=True, llm_router_timeout=5.0),
+        )
+
+        class _FakeClient:
+            async def generate_text_light(self, prompt: str):
+                return (
+                    '{"route":"clarify","reason":"ambiguous withdrawal",'
+                    '"question":"Is this 50,000 an owner drawing, transfer, or expense?",'
+                    '"options":["Owner personal drawing","Bank transfer","Expense or bill payment"]}'
+                )
+
+        route, audit = await route_message(
+            question="Took 50,000 out of the company",
+            client=_FakeClient(),
+        )
+        assert route == "clarify"
+        assert audit["options"] == [
+            "Owner personal drawing",
+            "Bank transfer",
+            "Expense or bill payment",
+        ]
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

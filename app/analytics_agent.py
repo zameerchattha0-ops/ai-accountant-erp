@@ -952,7 +952,8 @@ _ROUTER_RULES = (
     "You are a message ROUTER for an accounting app. Reply with ONLY JSON:\n"
     '{"route": "analytics" | "record" | "clarify", '
     '"reason": "<one short sentence>", '
-    '"question": "<one targeted clarifying question>" }\n'
+    '"question": "<one targeted clarifying question>", '
+    '"options": ["<short tappable choice 1>", "<choice 2>", "<choice 3>"] }\n'
     'RULES: "analytics" = the user ASKS about data that already exists '
     '(reporting, totals, lists, balances; past-tense questions like '
     '"how much did I pay X"): they want an ANSWER and nothing may be '
@@ -963,9 +964,11 @@ _ROUTER_RULES = (
     'genuinely torn between the two, too vague to act on, or mixes both '
     'intents: ask ONE targeted question that names the competing readings '
     'and resolves ALL ambiguity at once, so the next answer settles the '
-    'route with certainty. Never ask rhetorical or multi-part questions; '
-    'never use "clarify" for a clear message; question is "" unless '
-    'route is "clarify".'
+    'route with certainty. When route is "clarify", ALSO include 2-3 short '
+    'tappable "options" matching those competing readings (each under 60 chars, '
+    'plain text, no numbering). Never ask rhetorical or multi-part questions; '
+    'never use "clarify" for a clear message; question is "" and options is [] '
+    'unless route is "clarify".'
 )
 
 
@@ -1011,10 +1014,20 @@ async def route_message(
         if route == "clarify":
             target = str((payload or {}).get("question") or "").strip()
             if 10 <= len(target) <= 500:
+                raw_opts = (payload or {}).get("options") or []
+                clean_opts: List[str] = []
+                if isinstance(raw_opts, list):
+                    seen_opts: set = set()
+                    for item in raw_opts[:4]:
+                        s = str(item or "").strip()[:80]
+                        if s and s.lower() not in seen_opts:
+                            seen_opts.add(s.lower())
+                            clean_opts.append(s)
                 audit = {
                     "stage": "routing", "source": "llm", "route": "clarify",
                     "reason": str((payload or {}).get("reason") or "")[:160],
                     "question": target,
+                    **({"options": clean_opts} if len(clean_opts) >= 2 else {}),
                 }
                 return "clarify", audit
             log.warning("routing.clarify_without_question")

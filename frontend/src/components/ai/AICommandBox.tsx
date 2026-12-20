@@ -40,6 +40,37 @@ import {
 import AIProgress from "./AIProgress";
 import AIChatHistoryDrawer from "./AIChatHistoryDrawer";
 
+const THINKING_STAGES = [
+  "Understanding your message...",
+  "Checking Chart of Accounts...",
+  "Verifying tax & date rules...",
+  "Preparing entry preview...",
+];
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  return text.split(tokenRe).map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-text-primary">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-bg-surface/80 border border-border-subtle font-mono text-[12px]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 const PLACEHOLDERS = [
   "Ask anything or record a transaction (e.g. 'Cash purchase of Rs. 25,000')...",
   "Check bank balance or ask 'What is the WHT on IT services?'...",
@@ -118,7 +149,7 @@ function renderProseWithLinks(text: string) {
         const cleaned = mdToDisplayText(trimmed);
         return cleaned ? (
           <p key={lineIdx} className="whitespace-pre-line">
-            {cleaned}
+            {renderInlineMarkdown(trimmed)}
           </p>
         ) : null;
       }
@@ -137,8 +168,10 @@ function renderProseWithLinks(text: string) {
                 </Link>
               );
             }
-            const cleanedText = mdToDisplayText(part.replace(/^\s*\|\s*|\s*\|\s*$/g, ""));
-            return cleanedText ? <span key={partIdx}>{cleanedText}</span> : null;
+            const cleanedText = part.replace(/^\s*\|\s*|\s*\|\s*$/g, "").trim();
+            return cleanedText ? (
+              <span key={partIdx}>{renderInlineMarkdown(cleanedText)}</span>
+            ) : null;
           })}
         </div>
       );
@@ -169,6 +202,9 @@ export default function AICommandBox() {
   const [lastSubmittedText, setLastSubmittedText] = useState("");
   const [attachments, setAttachments] = useState<AttachmentRef[]>([]);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [thinkingStageIdx, setThinkingStageIdx] = useState(0);
+  const [editingDateForId, setEditingDateForId] = useState<string | null>(null);
+  const [customDateVal, setCustomDateVal] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const chatContainerRef = useRef<HTMLDivElement>(null);
 
@@ -204,6 +240,61 @@ export default function AICommandBox() {
       });
     }
   }, [messages.length, run.streamingText, response]);
+
+  useEffect(() => {
+    if (!loading) {
+      setThinkingStageIdx(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setThinkingStageIdx((prev) =>
+        prev < THINKING_STAGES.length - 1 ? prev + 1 : prev
+      );
+    }, 2800);
+    return () => window.clearInterval(timer);
+  }, [loading]);
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (loading) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const isTyping =
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        Boolean(target?.isContentEditable);
+      if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (
+        e.key === "Escape" &&
+        response?.status === ExecutionStatus.AWAITING_CONFIRMATION &&
+        response?.execution_id
+      ) {
+        e.preventDefault();
+        agentRunStore.confirm(false);
+        return;
+      }
+
+      if (
+        /^[1-9]$/.test(e.key) &&
+        response?.status === ExecutionStatus.AWAITING_CLARIFICATION &&
+        response?.execution_id
+      ) {
+        const activeChips = collectSuggestionChips(
+          response?.options,
+          response?.question_options
+        );
+        const idx = Number(e.key) - 1;
+        if (activeChips[idx]) {
+          e.preventDefault();
+          agentRunStore.clarify(activeChips[idx].value || activeChips[idx].label);
+        }
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, [loading, response]);
 
   const isAwaitingClarification =
     response?.status === ExecutionStatus.AWAITING_CLARIFICATION &&
@@ -333,6 +424,9 @@ export default function AICommandBox() {
       {hasMessages && (
         <div
           ref={chatContainerRef}
+          role="log"
+          aria-live="polite"
+          aria-label="AI Accountant conversation"
           className="rounded-2xl border border-border-default bg-bg-surface/80 backdrop-blur-xs shadow-md p-4 max-h-[65vh] md:max-h-[70vh] overflow-y-auto space-y-5 animate-in fade-in duration-200"
         >
           {messages.map((msg, index) => {
@@ -367,7 +461,36 @@ export default function AICommandBox() {
               ? collectSuggestionChips(msgResponse?.options, msgResponse?.question_options)
               : [];
             const detailRoute = isCompleted ? resolveEntityRoute(msgResponse) : null;
-            const impactEntries = msgResponse?.accounting_impact ?? [];
+            const livingDraft = msgResponse?.living_draft ?? null;
+            const draftDocType =
+              livingDraft && typeof livingDraft.document_type === "string"
+                ? livingDraft.document_type
+                : null;
+            const draftDate =
+              livingDraft && typeof livingDraft.transaction_date === "string"
+                ? livingDraft.transaction_date
+                : null;
+            const impactEntries =
+              msgResponse?.accounting_impact && msgResponse.accounting_impact.length > 0
+                ? msgResponse.accounting_impact
+                : Array.isArray(livingDraft?.voucher_preview)
+                  ? livingDraft.voucher_preview.map((vp) => ({
+                      account: vp.account_name,
+                      debit: vp.debit > 0 ? vp.debit : undefined,
+                      credit: vp.credit > 0 ? vp.credit : undefined,
+                      description: vp.description,
+                    }))
+                  : [];
+            const isEditingThisDate =
+              Boolean(msgResponse?.execution_id) &&
+              editingDateForId === msgResponse?.execution_id;
+            const hasReverseLink =
+              isCompleted &&
+              /reverse\s+entry/i.test(assistantText);
+            const isJournalPosted =
+              isCompleted &&
+              /\/accounting\/journal/.test(assistantText) &&
+              !hasReverseLink;
 
             return (
               <div
@@ -402,6 +525,80 @@ export default function AICommandBox() {
                       <div className="whitespace-pre-wrap">{msg.content}</div>
                     ) : assistantText ? (
                       <>
+                        {isConfirming && draftDocType && (
+                          <div className="flex items-center justify-between gap-2 flex-wrap pb-1">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-ai-700 bg-ai-50 border border-ai-200 px-2 py-0.5 rounded-full">
+                              {draftDocType}
+                            </span>
+                            {draftDate && (
+                              <div className="flex items-center gap-1.5 text-[11px] text-text-secondary">
+                                <span className="font-mono tabular-nums">Dated: {draftDate}</span>
+                                {isActivePrompt && (
+                                  <button
+                                    type="button"
+                                    disabled={loading}
+                                    onClick={() => {
+                                      setEditingDateForId(
+                                        isEditingThisDate ? null : (msgResponse?.execution_id ?? null)
+                                      );
+                                      setCustomDateVal(draftDate);
+                                    }}
+                                    className="text-ai-600 hover:underline font-medium"
+                                  >
+                                    {isEditingThisDate ? "Close" : "Change"}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {isConfirming && isActivePrompt && isEditingThisDate && (
+                          <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-border-subtle/70">
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => {
+                                setEditingDateForId(null);
+                                handleSend("Change date to today");
+                              }}
+                              className="px-2 py-0.5 rounded-md text-[11px] bg-bg-surface border border-border-default hover:border-ai-300"
+                            >
+                              Today
+                            </button>
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => {
+                                setEditingDateForId(null);
+                                handleSend("Change date to yesterday");
+                              }}
+                              className="px-2 py-0.5 rounded-md text-[11px] bg-bg-surface border border-border-default hover:border-ai-300"
+                            >
+                              Yesterday
+                            </button>
+                            <input
+                              type="date"
+                              value={customDateVal}
+                              onChange={(e) => setCustomDateVal(e.target.value)}
+                              aria-label="Choose posting date"
+                              className="px-2 py-0.5 rounded-md text-[11px] bg-bg-surface border border-border-default"
+                            />
+                            <button
+                              type="button"
+                              disabled={loading || !customDateVal}
+                              onClick={() => {
+                                const nextDate = customDateVal;
+                                setEditingDateForId(null);
+                                handleSend(`Change date to ${nextDate}`);
+                              }}
+                              className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-ai-600 text-white hover:bg-ai-700 disabled:opacity-50"
+                            >
+                              Apply
+                            </button>
+                          </div>
+                        )}
+
                         <div className="space-y-1">{renderProseWithLinks(assistantText)}</div>
 
                         {/* Compact inline ledger lines during confirmation only when helpful */}
@@ -422,22 +619,33 @@ export default function AICommandBox() {
                           </div>
                         )}
 
-                        {detailRoute && (
-                          <div className="pt-0.5 text-xs">
-                            <Link
-                              href={detailRoute}
-                              className="inline-flex items-center gap-1 text-ai-600 hover:underline font-medium"
-                            >
-                              <span>Open document</span>
-                              <ArrowRight className="w-3 h-3" />
-                            </Link>
+                        {(detailRoute || isJournalPosted) && (
+                          <div className="pt-0.5 flex flex-wrap items-center gap-3 text-xs">
+                            {detailRoute && (
+                              <Link
+                                href={detailRoute}
+                                className="inline-flex items-center gap-1 text-ai-600 hover:underline font-medium"
+                              >
+                                <span>Open document</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </Link>
+                            )}
+                            {isJournalPosted && (
+                              <Link
+                                href="/accounting/journal"
+                                className="inline-flex items-center gap-1 text-text-muted hover:text-text-primary hover:underline"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Mistake? Reverse entry</span>
+                              </Link>
+                            )}
                           </div>
                         )}
                       </>
                     ) : msg.streaming && loading ? (
                       <div className="flex items-center gap-2 text-text-muted py-0.5">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-ai-600" />
-                        <span className="text-xs">Thinking...</span>
+                        <span className="text-xs">{THINKING_STAGES[thinkingStageIdx]}</span>
                       </div>
                     ) : null}
                   </div>
@@ -451,8 +659,13 @@ export default function AICommandBox() {
                           type="button"
                           disabled={loading}
                           onClick={() => handleClarify(chip.value || chip.label)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-medium bg-bg-surface hover:bg-ai-50 text-ai-700 border border-border-default hover:border-ai-300 transition-colors disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-bg-surface hover:bg-ai-50 text-ai-700 border border-border-default hover:border-ai-300 transition-colors disabled:opacity-50"
                         >
+                          {cIdx < 9 && (
+                            <span className="text-[10px] font-mono text-text-muted">
+                              {cIdx + 1}
+                            </span>
+                          )}
                           <span>{chip.label}</span>
                           <ArrowRight className="w-3 h-3 opacity-70" />
                         </button>
@@ -478,7 +691,7 @@ export default function AICommandBox() {
                         onClick={() => handleConfirm(false)}
                         className="px-3.5 py-1.5 rounded-full text-xs font-medium bg-bg-surface hover:bg-bg-muted text-text-secondary border border-border-default transition-colors disabled:opacity-50"
                       >
-                        Cancel
+                        Cancel <span className="hidden sm:inline text-[10px] text-text-muted ml-1">Esc</span>
                       </button>
                     </div>
                   )}
