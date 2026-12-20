@@ -986,12 +986,33 @@ class TestLiveQaPolish20261207:
         assert repair_plan.extracted_entities.get("capitalization_decision") == "EXPENSE"
 
         # 6. OWNER_DRAWING normalizes record_expense -> create_compound_journal in planner
+        #    and requires both transaction_date and confirmation (never silently auto-posts).
         drawing_plan = run_planner(
             "Took 50,000 out of the company\n[User direction update]: Personal use, took cash",
             clarification_history=[{"question": "Is this a withdrawal or loan?", "answer": "Personal use, took cash"}],
             prefill_entities={"amount": 50000.0, "payment_method": "CASH", "transaction_nature": "OWNER_DRAWING"},
         )
         assert drawing_plan.intent == "create_compound_journal"
+        assert "transaction_date" in drawing_plan.missing_fields
+        assert drawing_plan.requires_confirmation is True
+
+        # 7. Single OWNER_DRAWING summary uses accurate wording instead of "Multi-Entity Split".
+        from app.agent_compound import format_compound_journal_summary
+        summary = format_compound_journal_summary(
+            tool_result_data={"entry_number": "JV-999999", "total_debit": 50000.0},
+            entities={
+                "transaction_nature": "OWNER_DRAWING",
+                "amount": 50000.0,
+                "item_description": "Owner drawings - personal use cash withdrawal",
+                "line_items": [{"description": "Owner drawings", "unit_price": 50000.0}],
+            },
+            capitalized_assets=[],
+            useful_life_years=3,
+            depreciation_method="STRAIGHT_LINE",
+        )
+        assert "Owner's Drawing Posted" in summary
+        assert "Multi-Entity Split" not in summary
+        assert "Segregated Items" not in summary
 
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:

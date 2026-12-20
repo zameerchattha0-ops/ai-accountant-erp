@@ -204,6 +204,12 @@ _CONFIRMATION_INTENTS = frozenset({
 
     "record_loan", "record_loan_repayment",
 
+    # Compound journals (including owner drawings and multi-entity splits)
+
+    # post directly to the General Ledger — always ask before posting.
+
+    "create_compound_journal",
+
 })
 
 def intent_requires_confirmation(intent: str) -> bool:
@@ -739,6 +745,8 @@ _TRANSACTION_INTENTS = {
     # clarifying exactly like any other transaction intent.
 
     "record_loan", "record_loan_repayment",
+
+    "create_compound_journal",
 
 }
 

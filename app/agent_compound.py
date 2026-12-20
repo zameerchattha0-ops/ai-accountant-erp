@@ -138,13 +138,37 @@ def format_compound_journal_summary(
         or []
     )
     entry_num = data_dict.get("entry_number")
+    nature = str(entities.get("transaction_nature") or "").upper()
+    entry_ref_str = f"* **Journal Entry:** `{entry_num}`\n" if entry_num else ""
+    if nature in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+        desc = str(entities.get("item_description") or entities.get("description") or "").strip()
+        desc_line = f"* **Description:** {desc}\n" if desc else ""
+        return (
+            f"### ✅ Owner's Drawing Posted\n\n"
+            f"{entry_ref_str}"
+            f"{desc_line}"
+            f"* **Total Amount:** **Rs. {tot:,.2f}**\n"
+            f"* **Classification:** Owner Drawing (Equity Withdrawal)\n"
+            f"* **Status:** Posted to General Ledger\n\n"
+            f"[View in General Ledger →](/accounting/journal)"
+        )
+    if n_lines <= 1 and not capitalized_assets:
+        desc = str(entities.get("item_description") or entities.get("description") or "").strip()
+        desc_line = f"* **Description:** {desc}\n" if desc else ""
+        return (
+            f"### ✅ Journal Entry Posted\n\n"
+            f"{entry_ref_str}"
+            f"{desc_line}"
+            f"* **Total Amount:** **Rs. {tot:,.2f}**\n"
+            f"* **Status:** Posted to General Ledger\n\n"
+            f"[View in General Ledger →](/accounting/journal)"
+        )
     fa_summary = ""
     if capitalized_assets:
         fa_summary = (
             f"* **Capitalized in Fixed Assets:** {', '.join(capitalized_assets)} "
             f"({useful_life_years}-Year {str(depreciation_method).replace('_', ' ').title()})\n"
         )
-    entry_ref_str = f"* **Journal Entry:** `{entry_num}`\n" if entry_num else ""
     return (
         f"### ✅ Multi-Entity Split Entry Posted (Compound Journal)\n\n"
         f"{entry_ref_str}"

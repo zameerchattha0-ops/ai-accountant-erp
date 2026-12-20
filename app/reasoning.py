@@ -1379,6 +1379,9 @@ DATE_REQUIRED_INTENTS = {
     "run_payroll",
     # Loans: loan_date / repayment date are material (schedule + period).
     "record_loan", "record_loan_repayment",
+    # Compound journals & owner drawings: posting date determines the period
+    # and must never be silently defaulted to today.
+    "create_compound_journal",
 }
 
 
