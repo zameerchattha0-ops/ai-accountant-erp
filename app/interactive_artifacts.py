@@ -263,8 +263,13 @@ def _build_depreciation_slider(draft: LivingDraft) -> Optional[InteractiveContro
     )
 
 
-def _build_wht_toggle(draft: LivingDraft) -> InteractiveControl:
-    """Construct Section 153 Withholding Tax toggle switch."""
+def _build_wht_toggle(draft: LivingDraft) -> Optional[InteractiveControl]:
+    """Construct Section 153 Withholding Tax toggle switch (omitted for equity drawings)."""
+    doc_low = (draft.document_type or "").lower()
+    if "owner's drawing" in doc_low or "owner drawing" in doc_low or "equity withdrawal" in doc_low:
+        return None
+    if any("section 153 wht do not apply" in (n or "").lower() for n in (draft.compliance_notes or [])):
+        return None
     gross = draft.total_amount or 0.0
 
     # Determine default rate by item/nature
@@ -357,8 +362,10 @@ def build_interactive_artifact(draft: LivingDraft) -> ArtifactPayload:
     if slider_ctrl:
         controls.append(slider_ctrl)
 
-    # 3. Section 153 WHT toggle
-    controls.append(_build_wht_toggle(draft))
+    # 3. Section 153 WHT toggle (omitted for equity withdrawals / owner drawings)
+    wht_ctrl = _build_wht_toggle(draft)
+    if wht_ctrl:
+        controls.append(wht_ctrl)
 
     # 4. Action buttons
     controls.append(_build_action_buttons(draft))

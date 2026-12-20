@@ -1037,6 +1037,9 @@ class TestLiveQaPolish20261207:
         notes_joined = " ".join(draw_draft.compliance_notes)
         assert "Equity Withdrawal" in notes_joined
         assert "under PKR 50,000" not in notes_joined
+        draw_draft.attach_interactive_artifact()
+        draw_ctrl_ids = [c["control_id"] for c in (draw_draft.interactive_artifact or {}).get("controls", [])]
+        assert "wht_toggle" not in draw_ctrl_ids
 
         # 9. Regular cash expense at exact PKR 50,000 says "at statutory limit", not "under PKR 50,000".
         exact_50k_exp = build_living_draft(
@@ -1047,6 +1050,9 @@ class TestLiveQaPolish20261207:
         exact_notes = " ".join(exact_50k_exp.compliance_notes)
         assert "at statutory limit (up to PKR 50,000)" in exact_notes
         assert "under PKR 50,000" not in exact_notes
+        exact_50k_exp.attach_interactive_artifact()
+        exp_ctrl_ids = [c["control_id"] for c in (exact_50k_exp.interactive_artifact or {}).get("controls", [])]
+        assert "wht_toggle" in exp_ctrl_ids
 
         under_50k_exp = build_living_draft(
             intent="record_expense",
