@@ -9311,6 +9311,14 @@ async def execute(
         _generic_single_intents = {"", "record_expense", "expense", "create_expense", "record_purchase", "record_cash_purchase", "record_credit_purchase"}
         if _early_disagg and _early_disagg.is_composite and _early_disagg.line_items and _model_intent in _generic_single_intents:
             _model_intent = "create_compound_journal"
+        _model_nat = str(
+            _decision.get("treatment")
+            or (execution_plan.extracted_entities or {}).get("transaction_nature")
+            or (getattr(_reasoning, "entities", None) or {}).get("transaction_nature")
+            or ""
+        ).strip().upper()
+        if _model_nat in ("OWNER_DRAWING", "EQUITY_DRAWING") and _model_intent in ("record_expense", "record_payment"):
+            _model_intent = "create_compound_journal"
 
         if not confirmed_intent and _model_intent and is_canonical_intent(_model_intent):
             execution_plan.intent = _model_intent
@@ -10192,16 +10200,6 @@ async def execute(
         ):
             _ents_pol["capitalization_decision"] = "EXPENSE"
             _dropped_missing = [f for f in _dropped_missing if f != "capitalization_decision"]
-
-        # Polish 2: Never keep intent='record_expense' on an OWNER_DRAWING equity withdrawal.
-        _nat_pol = str(
-            _ents_pol.get("transaction_nature")
-            or getattr(classification, "transaction_nature", None)
-            or ""
-        ).upper()
-        if _nat_pol in ("OWNER_DRAWING", "EQUITY_DRAWING") and execution_plan.intent == "record_expense":
-            execution_plan.intent = "create_compound_journal"
-            _ents_pol["intent"] = "create_compound_journal"
 
         _nature_val = (
             getattr(classification, "transaction_nature", None)

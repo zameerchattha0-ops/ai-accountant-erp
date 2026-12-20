@@ -973,9 +973,8 @@ class TestLiveQaPolish20261207:
         agent_src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
         assert "_hint_is_wrong_for_repair" in agent_src
         assert '"personal use"' in agent_src
-        assert 'intent = "create_compound_journal"' in agent_src
+        assert '_model_intent = "create_compound_journal"' in agent_src
         assert '_ents_pol["capitalization_decision"] = "EXPENSE"' in agent_src
-        assert 'execution_plan.intent = "create_compound_journal"' in agent_src
 
         # 5. Explicit routine repair ("just a repair") does not re-ask capitalization_decision
         repair_plan = run_planner(
@@ -985,6 +984,14 @@ class TestLiveQaPolish20261207:
         )
         assert "capitalization_decision" not in repair_plan.missing_fields
         assert repair_plan.extracted_entities.get("capitalization_decision") == "EXPENSE"
+
+        # 6. OWNER_DRAWING normalizes record_expense -> create_compound_journal in planner
+        drawing_plan = run_planner(
+            "Took 50,000 out of the company\n[User direction update]: Personal use, took cash",
+            clarification_history=[{"question": "Is this a withdrawal or loan?", "answer": "Personal use, took cash"}],
+            prefill_entities={"amount": 50000.0, "payment_method": "CASH", "transaction_nature": "OWNER_DRAWING"},
+        )
+        assert drawing_plan.intent == "create_compound_journal"
 
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:

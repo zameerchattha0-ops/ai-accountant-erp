@@ -3285,6 +3285,12 @@ def plan(
     ):
         intent = "create_compound_journal"
 
+    # Owner personal withdrawals (drawings) are equity movements, never expenses.
+    if str(entities.get("transaction_nature") or "").upper() in (
+        "OWNER_DRAWING", "EQUITY_DRAWING",
+    ) and intent in ("record_expense", "record_payment", "unknown", None, ""):
+        intent = "create_compound_journal"
+
     # 3c. WORK STREAM A - MANDATORY TRANSACTION-DATE PROTOCOL: validate the
 
     #     extracted/answered date through the deterministic parser (the LLM
