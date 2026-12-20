@@ -6362,6 +6362,7 @@ async def _resolve_open_document_reference(
         "record_purchase", "record_credit_purchase", "create_product", "create_service",
         "create_customer", "create_supplier", "create_employee", "create_project",
         "create_bank_account", "create_account", "create_purchase_bill",
+        "record_asset_depreciation", "dispose_fixed_asset", "revalue_fixed_asset",
     ):
         return
 
@@ -9196,7 +9197,8 @@ async def execute(
         # "credit note against invoice …" turns died without it).
 
         _seed_invoice_reference(_preliminary, _ai_prefill)
-        await _resolve_open_document_reference(organization_id, _ai_prefill)
+        if approved_tool_calls is None:
+            await _resolve_open_document_reference(organization_id, _ai_prefill)
         if (_preliminary or {}).get("provisional_intent_hint") and not _ai_prefill.get("semantic_intent"):
             _ai_prefill["semantic_intent"] = _preliminary["provisional_intent_hint"]
         if _reasoning is not None and not _reasoning.provider_failed:
@@ -9475,7 +9477,8 @@ async def execute(
                 except Exception:
                     pass
 
-        await _resolve_open_document_reference(organization_id, execution_plan.extracted_entities)
+        if approved_tool_calls is None:
+            await _resolve_open_document_reference(organization_id, execution_plan.extracted_entities)
 
         # Pillar 1 & 3: Conversational Standard Schedule Expansion & Correction Absorption
         if getattr(settings, "conversational_partner_enabled", True):

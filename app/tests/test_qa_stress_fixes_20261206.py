@@ -862,6 +862,10 @@ class TestLiveQaPolish20261207:
         assert "approved_plan_fast_path" in agent_src
         assert "if approved_tool_calls is None and getattr(settings, \"llm_contextual_nature_enabled\", False):" in agent_src
         assert "skip_llm=approved_tool_calls is not None" in agent_src
+        assert "await _resolve_open_document_reference(organization_id, _ai_prefill)" in agent_src
+        assert "if approved_tool_calls is None:\n            await _resolve_open_document_reference(organization_id, _ai_prefill)" in agent_src
+        assert "if approved_tool_calls is None:\n            await _resolve_open_document_reference(organization_id, execution_plan.extracted_entities)" in agent_src
+        assert '"record_asset_depreciation", "dispose_fixed_asset", "revalue_fixed_asset"' in agent_src
 
         vercel_cfg = json.loads(
             pathlib.Path(__file__).resolve().parents[2].joinpath("vercel.json").read_text(encoding="utf-8")
