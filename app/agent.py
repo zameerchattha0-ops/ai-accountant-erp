@@ -10177,6 +10177,32 @@ async def execute(
                     "payment_type",
                 )
             ]
+        # Polish 1: When the owner already explicitly classified a spend as a
+        # routine repair/maintenance expense, do not re-ask capitalization_decision.
+        _ents_pol = execution_plan.extracted_entities or {}
+        if (
+            str(_ents_pol.get("transaction_purpose") or "").upper() == "REPAIRS_MAINTENANCE"
+            and "capitalization_decision" in _dropped_missing
+            and re.search(
+                r"\b(?:just\s+a\s+repair|routine\s+(?:repair|maintenance)|repair\s+or\s+routine\s+maintenance)\b|\(expense\)",
+                (user_message or "") + " " + " ".join(str(qa.get("answer") or "") for qa in prior_qa),
+                re.IGNORECASE,
+            )
+            and not re.search(r"\b(?:overhaul|upgrade|extend(?:ing)?\s+(?:useful\s+)?life)\b", (user_message or ""), re.IGNORECASE)
+        ):
+            _ents_pol["capitalization_decision"] = "EXPENSE"
+            _dropped_missing = [f for f in _dropped_missing if f != "capitalization_decision"]
+
+        # Polish 2: Never keep intent='record_expense' on an OWNER_DRAWING equity withdrawal.
+        _nat_pol = str(
+            _ents_pol.get("transaction_nature")
+            or getattr(classification, "transaction_nature", None)
+            or ""
+        ).upper()
+        if _nat_pol in ("OWNER_DRAWING", "EQUITY_DRAWING") and execution_plan.intent == "record_expense":
+            execution_plan.intent = "create_compound_journal"
+            _ents_pol["intent"] = "create_compound_journal"
+
         _nature_val = (
             getattr(classification, "transaction_nature", None)
             or execution_plan.extracted_entities.get("transaction_nature")

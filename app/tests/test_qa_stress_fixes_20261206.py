@@ -974,6 +974,17 @@ class TestLiveQaPolish20261207:
         assert "_hint_is_wrong_for_repair" in agent_src
         assert '"personal use"' in agent_src
         assert 'intent = "create_compound_journal"' in agent_src
+        assert '_ents_pol["capitalization_decision"] = "EXPENSE"' in agent_src
+        assert 'execution_plan.intent = "create_compound_journal"' in agent_src
+
+        # 5. Explicit routine repair ("just a repair") does not re-ask capitalization_decision
+        repair_plan = run_planner(
+            "Spent 85,000 on the generator\n[User direction update]: It was just a repair, paid from bank",
+            clarification_history=[{"question": "What kind of spend was it?", "answer": "It was just a repair, paid from bank"}],
+            prefill_entities={"amount": 85000.0, "transaction_purpose": "REPAIRS_MAINTENANCE"},
+        )
+        assert "capitalization_decision" not in repair_plan.missing_fields
+        assert repair_plan.extracted_entities.get("capitalization_decision") == "EXPENSE"
 
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:

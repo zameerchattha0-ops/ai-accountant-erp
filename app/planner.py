@@ -3440,6 +3440,29 @@ def plan(
 
     #    so the questionnaire below contains ONLY genuine gaps.
 
+    if (
+        intent == "record_expense"
+        and str(entities.get("transaction_purpose") or "").upper() == "REPAIRS_MAINTENANCE"
+        and not entities.get("capitalization_decision")
+    ):
+        _repair_ctx_l = (
+            msg_lower
+            + " "
+            + " ".join(
+                str(qa.get("answer") or "")
+                for qa in (clarification_history or [])
+                if isinstance(qa, dict)
+            ).lower()
+        )
+        if re.search(
+            r"\b(?:just\s+a\s+repair|routine\s+(?:repair|maintenance)|repair\s+or\s+routine\s+maintenance)\b|\(expense\)",
+            _repair_ctx_l,
+        ) and not re.search(
+            r"\b(?:overhaul|upgrade|extend(?:ing)?\s+(?:useful\s+)?life)\b",
+            _repair_ctx_l,
+        ):
+            entities["capitalization_decision"] = "EXPENSE"
+
     missing_fields = _missing_fields(intent, entities)
 
     clarification_qs = _questions_for_fields(intent, missing_fields, entities)
