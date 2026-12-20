@@ -8047,7 +8047,7 @@ async def execute(
 
         # unchanged; the audit step is logged only when the model was asked.
 
-        if not clarification_history:
+        if not clarification_history and approved_tool_calls is None:
             try:
                 from app.llm_extraction import enrich_preliminary as _enrich_prelim
 
@@ -8065,7 +8065,7 @@ async def execute(
             await _log_step(session_id, "PRELIMINARY_EXTRACTION", _preliminary)
 
         # ---- VIRTUAL CFO ADVISORY ROUTE (Recommendation 1) ----------------
-        if _is_advisory_inquiry(user_message, confirmed_intent):
+        if approved_tool_calls is None and _is_advisory_inquiry(user_message, confirmed_intent):
             _adv_plan = run_planner(
                 user_message,
                 clarification_history=prior_qa,
@@ -8155,10 +8155,14 @@ async def execute(
             # reporting) vs "record" (transaction / operational state mutation) vs "clarify".
             # The deterministic gate inside _route_message serves as the fallback if the
             # provider is unreachable or times out, guaranteeing the system never blocks.
-            if clarification_history:
+            if clarification_history or approved_tool_calls is not None:
                 _route = "record"
                 _route_audit = {
-                    "source": "clarification_fast_path",
+                    "source": (
+                        "approved_plan_fast_path"
+                        if approved_tool_calls is not None
+                        else "clarification_fast_path"
+                    ),
                     "route": "record",
                     "confidence": 1.0,
                     "intent": (_preliminary or {}).get("provisional_intent_hint") or "",
@@ -9091,6 +9095,8 @@ async def execute(
 
             not _ai_prefill
 
+            and approved_tool_calls is None
+
             and not _provider_down
 
             and bool(getattr(_settings, "bounded_understanding_enabled", False))
@@ -9922,7 +9928,7 @@ async def execute(
 
         )
 
-        if getattr(settings, "llm_contextual_nature_enabled", False):
+        if approved_tool_calls is None and getattr(settings, "llm_contextual_nature_enabled", False):
             if (
                 getattr(classification, "requires_clarification", False)
                 or classification.transaction_nature in (None, "UNKNOWN", "OTHER", "OPERATING_EXPENSE")
@@ -14395,6 +14401,8 @@ async def execute(
                     ),
 
                     calls=planned_tool_calls,
+
+                    skip_llm=approved_tool_calls is not None,
 
                 )
 

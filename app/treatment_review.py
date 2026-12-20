@@ -345,6 +345,7 @@ async def review_plan_treatment(
     calls: Any,
     client: Any = None,
     timeout: Optional[float] = None,
+    skip_llm: bool = False,
 ) -> TreatmentReview:
     """The bounded review round-trip.  NEVER raises; degrades to ok=True.
 
@@ -413,6 +414,10 @@ async def review_plan_treatment(
                 return review
         except Exception as tax_exc:  # noqa: BLE001
             log.warning("treatment_review.tax_check_failed", error=str(tax_exc)[:160])
+
+    if skip_llm:
+        review.audit["llm"] = "skipped_approved_plan"
+        return review
 
     try:
         if client is None:

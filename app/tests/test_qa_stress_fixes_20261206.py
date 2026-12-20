@@ -828,6 +828,46 @@ class TestLiveQaPolish20261207:
         assert "accumulated_depreciation = greatest(" in sql
         assert "insert into public.asset_transactions" in sql
 
+    @pytest.mark.asyncio
+    async def test_confirm_fast_path_skips_redundant_llm_calls_and_pins_icn1(self):
+        import json
+        import pathlib
+        from app.models.schemas import ToolCall
+        from app.treatment_review import review_plan_treatment
+
+        class _BoomClient:
+            async def generate_text_light(self, *args, **kwargs):
+                raise AssertionError("LLM must not be called when skip_llm=True")
+
+        rev = await review_plan_treatment(
+            organization_id=uuid.uuid4(),
+            intent="record_asset_depreciation",
+            classification=None,
+            entities={"amount": 2500.0, "asset_name": "CNC Milling Machine"},
+            calls=[
+                ToolCall(
+                    tool_name="record_asset_depreciation",
+                    arguments={"asset_name": "CNC Milling Machine", "depreciation_amount": 2500.0},
+                )
+            ],
+            client=_BoomClient(),
+            skip_llm=True,
+        )
+        assert rev.ok is True
+        assert rev.blocked is False
+        assert rev.audit.get("llm") in ("skipped_approved_plan", "skipped_disabled")
+
+        agent_src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
+        assert "if not clarification_history and approved_tool_calls is None:" in agent_src
+        assert "approved_plan_fast_path" in agent_src
+        assert "if approved_tool_calls is None and getattr(settings, \"llm_contextual_nature_enabled\", False):" in agent_src
+        assert "skip_llm=approved_tool_calls is not None" in agent_src
+
+        vercel_cfg = json.loads(
+            pathlib.Path(__file__).resolve().parents[2].joinpath("vercel.json").read_text(encoding="utf-8")
+        )
+        assert vercel_cfg.get("regions") == ["icn1"]
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio
