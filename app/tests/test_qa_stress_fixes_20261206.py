@@ -919,6 +919,18 @@ class TestLiveQaPolish20261207:
             "ai_validation_rules",
         }.issubset(db._PUBLIC_AI_VIEWS)
 
+    def test_pl_structure_keeps_direct_group_postings(self):
+        from app.pl_structure import build_statement, classify_rows
+
+        rows = [
+            {"account_code": "4000-001", "account_name": "Product Sales", "account_type": "REVENUE", "net_amount": -100000, "parent_account_name": "Sales", "is_group": False},
+            {"account_code": "6000", "account_name": "General Operating Expense", "account_type": "EXPENSE", "net_amount": 1023851, "is_group": True},
+            {"account_code": "6910", "account_name": "Loss on Disposal of Assets", "account_type": "EXPENSE", "net_amount": 39500, "parent_account_name": "General Operating Expense", "is_group": False},
+        ]
+        stmt = build_statement(classify_rows(rows))
+        assert stmt["operating_expenses"]["total"] == pytest.approx(1063351.0)
+        assert stmt["net_profit"] == pytest.approx(-963351.0)
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

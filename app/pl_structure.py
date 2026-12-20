@@ -189,14 +189,23 @@ def classify_rows(rows: Iterable[Dict[str, Any]]) -> Dict[str, List[Dict[str, An
     positive) — the statement never shows a negative revenue figure.
     """
     buckets: Dict[str, List[Dict[str, Any]]] = {key: [] for key in SECTION_LABELS}
-    for row in rows or ():
-        if not isinstance(row, dict):
-            continue
+    valid_rows = [r for r in (rows or ()) if isinstance(r, dict)]
+    child_sum_by_parent: Dict[str, float] = {}
+    for row in valid_rows:
         if row.get("is_group"):
             continue
+        parent = str(row.get("parent_account_name") or "").strip()
+        if parent:
+            child_sum_by_parent[parent] = child_sum_by_parent.get(parent, 0.0) + _to_float(row.get("net_amount"))
+    for row in valid_rows:
         net = _to_float(row.get("net_amount"))
         if abs(net) <= 0.005:  # sub-cent rounding dust
             continue
+        if row.get("is_group"):
+            own_name = str(row.get("account_name") or "").strip()
+            child_sum = child_sum_by_parent.get(own_name)
+            if child_sum is not None and abs(net - child_sum) <= 0.01:
+                continue
         atype = str(row.get("account_type") or "").upper()
         section = classify_account(atype, _head_name_for(row))
         if section is None:

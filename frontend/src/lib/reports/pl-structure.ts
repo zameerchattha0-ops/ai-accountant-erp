@@ -205,11 +205,25 @@ function round2(value: number): number {
 export function classifyRows(rows: readonly PlStatementRow[] | null | undefined): PlBuckets {
   const buckets: PlBuckets = {};
   for (const key of Object.keys(SECTION_LABELS)) buckets[key] = [];
-  for (const raw of rows ?? []) {
-    if (!raw || typeof raw !== "object") continue;
+  const validRows = (rows ?? []).filter((raw): raw is PlStatementRow => Boolean(raw && typeof raw === "object"));
+  // Sum direct child balances by immediate parent name so rolled-up group rows
+  // (whose net_amount mirrors their children) are skipped without dropping real
+  // direct GL postings made to a parent account (as get_income_statement returns).
+  const childSumByParent = new Map<string, number>();
+  for (const raw of validRows) {
     if (raw.is_group) continue;
+    const parent = String(raw.parent_account_name ?? "").trim();
+    if (!parent) continue;
+    childSumByParent.set(parent, (childSumByParent.get(parent) ?? 0) + toNumber(raw.net_amount));
+  }
+  for (const raw of validRows) {
     const net = toNumber(raw.net_amount);
     if (Math.abs(net) <= 0.005) continue; // sub-cent rounding dust
+    if (raw.is_group) {
+      const ownName = String(raw.account_name ?? "").trim();
+      const childSum = childSumByParent.get(ownName);
+      if (childSum !== undefined && Math.abs(net - childSum) <= 0.01) continue;
+    }
     const atype = String(raw.account_type ?? "").toUpperCase();
     const section = classifyAccount(atype, headNameFor(raw));
     if (section === null) continue;

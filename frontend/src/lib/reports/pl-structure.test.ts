@@ -143,6 +143,18 @@ describe("classifyRows", () => {
     ]);
     expect(buckets.administrative[0].amount).toBe(-123.45);
   });
+
+  it("includes direct postings on a group account when net_amount differs from its children", () => {
+    const statement = buildStatement(
+      classifyRows([
+        row({ account_code: "4000-001", account_name: "Product Sales", account_type: "REVENUE", net_amount: -100000, parent_account_name: "Sales" }),
+        row({ account_code: "6000", account_name: "General Operating Expense", account_type: "EXPENSE", net_amount: 1023851, is_group: true }),
+        row({ account_code: "6910", account_name: "Loss on Disposal of Assets", account_type: "EXPENSE", net_amount: 39500, parent_account_name: "General Operating Expense" }),
+      ])
+    );
+    expect(statement.operating_expenses.total).toBe(1063351);
+    expect(statement.net_profit).toBe(-963351);
+  });
 });
 
 describe("buildStatement — the worked example", () => {

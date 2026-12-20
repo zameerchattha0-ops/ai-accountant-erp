@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Image from "next/image";
 import type { OrgContext } from "@/lib/hooks/useOrg";
 
@@ -63,15 +63,25 @@ export default function ReportDocumentShell({
   children,
   asOfDate,
 }: ReportDocumentShellProps) {
-  const todayFormatted = new Date().toLocaleDateString("en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-  const nowTimeFormatted = new Date().toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  const [todayFormatted, setTodayFormatted] = useState("");
+  const [nowTimeFormatted, setNowTimeFormatted] = useState("");
+
+  useEffect(() => {
+    const now = new Date();
+    setTodayFormatted(
+      now.toLocaleDateString("en-GB", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    );
+    setNowTimeFormatted(
+      now.toLocaleTimeString("en-US", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    );
+  }, []);
 
   const effectiveCurrency = currency || org?.base_currency_code || "PKR";
   const displayPeriod = periodLabel || (asOfDate ? `As of ${asOfDate}` : `As of ${todayFormatted}`);
