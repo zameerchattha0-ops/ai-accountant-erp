@@ -1014,6 +1014,54 @@ class TestLiveQaPolish20261207:
         assert "Multi-Entity Split" not in summary
         assert "Segregated Items" not in summary
 
+        # 8. Living draft preview for OWNER_DRAWING shows 3010 Owner Capital (not
+        #    "General Ledger Debits") and accurate compliance notes at PKR 50,000.
+        from app.living_draft import build_living_draft
+        draw_draft = build_living_draft(
+            intent="create_compound_journal",
+            entities={
+                "transaction_nature": "OWNER_DRAWING",
+                "amount": 50000.0,
+                "payment_method": "CASH",
+                "transaction_date": "2026-12-20",
+                "item_description": "Owner drawings - personal use cash withdrawal",
+            },
+            missing_fields=[],
+        )
+        assert draw_draft.document_type == "Cash Withdrawal Voucher (Owner's Drawing)"
+        assert draw_draft.voucher_preview[0].account_code == "3010"
+        assert draw_draft.voucher_preview[0].account_name == "3010 - Owner Capital"
+        assert draw_draft.voucher_preview[0].debit == 50000.0
+        assert draw_draft.voucher_preview[1].account_code == "1000"
+        assert draw_draft.voucher_preview[1].credit == 50000.0
+        notes_joined = " ".join(draw_draft.compliance_notes)
+        assert "Equity Withdrawal" in notes_joined
+        assert "under PKR 50,000" not in notes_joined
+
+        # 9. Regular cash expense at exact PKR 50,000 says "at statutory limit", not "under PKR 50,000".
+        exact_50k_exp = build_living_draft(
+            intent="record_expense",
+            entities={"amount": 50000.0, "payment_method": "CASH", "item_description": "Office supplies"},
+            missing_fields=[],
+        )
+        exact_notes = " ".join(exact_50k_exp.compliance_notes)
+        assert "at statutory limit (up to PKR 50,000)" in exact_notes
+        assert "under PKR 50,000" not in exact_notes
+
+        under_50k_exp = build_living_draft(
+            intent="record_expense",
+            entities={"amount": 49999.0, "payment_method": "CASH", "item_description": "Office supplies"},
+            missing_fields=[],
+        )
+        assert "under PKR 50,000" in " ".join(under_50k_exp.compliance_notes)
+
+        fa_150k = build_living_draft(
+            intent="register_fixed_asset",
+            entities={"transaction_nature": "FIXED_ASSET", "amount": 150000.0, "payment_method": "CASH", "item_description": "Laptop"},
+            missing_fields=[],
+        )
+        assert "up to PKR 250,000" in " ".join(fa_150k.compliance_notes)
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

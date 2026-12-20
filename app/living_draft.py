@@ -277,6 +277,13 @@ def _determine_document_type(intent: str, nature: Optional[str], channel: Option
     intent_low = (intent or "").lower()
     nature_up = (nature or "").upper()
 
+    if nature_up in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+        if channel == "cash":
+            return "Cash Withdrawal Voucher (Owner's Drawing)"
+        elif channel in ("bank_transfer", "bank", "cheque"):
+            return "Bank Payment Voucher (Owner's Drawing)"
+        return "Owner's Drawing Voucher"
+
     if "compound" in intent_low or "split" in intent_low or nature_up == "COMPOUND":
         if channel == "cash":
             return "Cash Payment Voucher (Compound Split Journal)"
@@ -384,8 +391,42 @@ def _generate_voucher_preview(
     else:
         settlement_account = "[Pending Settlement Method]"
 
-    # 0. MULTI-ITEM COMPOUND SPLIT VOUCHER (Phase 4)
+    item_desc = line_items[0].description if line_items else "Transaction item"
     raw_splits = entities.get("line_items") or entities.get("disaggregated_items")
+
+    # 0a. OWNER DRAWING / EQUITY WITHDRAWAL
+    if nature_up in ("OWNER_DRAWING", "EQUITY_DRAWING") and not (isinstance(raw_splits, list) and len(raw_splits) > 1):
+        draw_code = str(entities.get("account_code") or "3010").strip()
+        draw_name = str(entities.get("account_name") or "Owner Capital").strip()
+        draw_account = (
+            f"{draw_code} - {draw_name}"
+            if draw_code and not draw_name.startswith(draw_code)
+            else draw_name
+        )
+        settlement_code = (
+            "1000"
+            if channel == "cash"
+            else "1010"
+            if channel in ("bank_transfer", "cheque", "bank")
+            else None
+        )
+        lines.append(VoucherLinePreview(
+            account_name=draw_account,
+            account_code=draw_code or None,
+            debit=total_amount,
+            credit=0.0,
+            description=f"Owner drawing: {item_desc}",
+        ))
+        lines.append(VoucherLinePreview(
+            account_name=settlement_account,
+            account_code=settlement_code,
+            debit=0.0,
+            credit=total_amount,
+            description=f"Withdrawal via {channel or 'pending channel'}",
+        ))
+        return lines
+
+    # 0. MULTI-ITEM COMPOUND SPLIT VOUCHER (Phase 4)
     if (isinstance(raw_splits, list) and len(raw_splits) > 1) or "compound" in document_type.lower():
         from app.multi_item_disaggregator import (
             extract_line_item_amount,
@@ -426,8 +467,6 @@ def _generate_voucher_preview(
                 description=f"Compound settlement via {channel or 'bank_transfer'}",
             ))
             return lines
-
-    item_desc = line_items[0].description if line_items else "Transaction item"
 
     # 1. FIXED ASSET ACQUISITION
     if nature_up == "FIXED_ASSET" or "Asset" in document_type:
@@ -645,16 +684,27 @@ def _generate_compliance_notes(
     nature_up = (nature or "").upper()
     amt = total_amount or 0.0
 
+    # 0. Equity withdrawal (Owner's Drawing) — not a business expense or supplier payment
+    if nature_up in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+        notes.append(
+            "ℹ️ Equity Withdrawal (Owner Drawing): Reduces Owner Capital directly — not a P&L expense, so Section 73 / 21(l) expense disallowance and Section 153 WHT do not apply."
+        )
+        return notes
+
     # 1. Section 73 & Section 21(l) Cash Limits
     if channel == "cash":
         if nature_up == "FIXED_ASSET" and amt > 250000.0:
             notes.append(
                 f"⚠️ Section 73(2)/(3) Alert: Cash payment of PKR {amt:,.0f} exceeds the statutory capital asset limit of PKR 250,000. Depreciation deductions will be entirely disallowed under Income Tax Ordinance 2001 unless paid via crossed cheque or bank transfer."
             )
+        elif nature_up == "FIXED_ASSET" and amt > 0:
+            notes.append("✓ Section 73 Notice: Cash payment within statutory capital asset limit (up to PKR 250,000).")
         elif nature_up != "FIXED_ASSET" and amt > 50000.0:
             notes.append(
                 f"⚠️ Section 73 / 21(l) Warning: Cash expenditure of PKR {amt:,.0f} exceeds the statutory business limit of PKR 50,000. Risk of complete disallowance in tax assessment. Banking channel recommended."
             )
+        elif amt == 50000.0:
+            notes.append("✓ Section 73 Notice: Cash payment at statutory limit (up to PKR 50,000).")
         elif amt > 0:
             notes.append("✓ Section 73 Notice: Cash payment within statutory limit (under PKR 50,000).")
     elif channel in ("bank_transfer", "cheque"):
