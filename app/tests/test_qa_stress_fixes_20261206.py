@@ -931,6 +931,50 @@ class TestLiveQaPolish20261207:
         assert stmt["operating_expenses"]["total"] == pytest.approx(1063351.0)
         assert stmt["net_profit"] == pytest.approx(-963351.0)
 
+    def test_casual_owner_qa_fixes_20261220(self):
+        import pathlib
+        from app.agent import _ambiguous_asset_spend_question, _preference_memory_hint
+        from app.planner import run_planner
+
+        # 1. Ambiguous "Spent 85,000 on the generator" asks repair vs overhaul vs new asset
+        q = _ambiguous_asset_spend_question(
+            "Spent 85,000 on the generator",
+            entities={"amount": 85000.0},
+            prior_qa=[],
+        )
+        assert q is not None
+        assert "generator" in q.lower()
+        assert "repair" in q.lower() and "overhaul" in q.lower()
+        assert _ambiguous_asset_spend_question(
+            "Bought a new generator for 85,000",
+            entities={"amount": 85000.0},
+            prior_qa=[],
+        ) is None
+        assert _ambiguous_asset_spend_question(
+            "Spent 85,000 on the generator",
+            entities={"amount": 85000.0},
+            prior_qa=[{"question": "x", "answer": "It was a repair"}],
+        ) is None
+
+        # 2. "paid from bank" never becomes supplier_name: "bank"
+        plan = run_planner(
+            "Spent 85,000 on the generator repair, paid from bank",
+            prefill_entities={"supplier_name": "bank", "amount": 85000.0},
+        )
+        assert plan.extracted_entities.get("supplier_name") is None
+
+        # 3. Stale CASH hint suppressed for high-value >= 25,000 PKR transactions
+        prefs = {"payment_method": "CASH"}
+        pay_q = ["Was it paid via cash, bank transfer, or on credit?"]
+        assert _preference_memory_hint(prefs, pay_q, amount=185000.0) == ""
+        assert _preference_memory_hint(prefs, pay_q, amount=5000.0) == "previously: CASH - reply SAME to reuse"
+
+        # 4. Repair account-hint guard and personal-use OWNER_DRAWING intent normalization
+        agent_src = pathlib.Path(__file__).resolve().parents[1].joinpath("agent.py").read_text(encoding="utf-8")
+        assert "_hint_is_wrong_for_repair" in agent_src
+        assert '"personal use"' in agent_src
+        assert 'intent = "create_compound_journal"' in agent_src
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

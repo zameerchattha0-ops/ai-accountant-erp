@@ -2225,7 +2225,25 @@ def plan(
 
         "customer", "the customer", "client", "party",
 
+        "company", "the company", "bank", "the bank", "my bank",
+
+        "bank account", "bank transfer", "cash", "cash in hand",
+
+        "petty cash", "cheque", "check", "crossed cheque", "card",
+
+        "credit card", "debit card", "online", "transfer", "wire",
+
+        "wallet", "account",
+
     )
+
+    for _pkey in ("supplier_name", "customer_name", "party"):
+        _pval = str(entities.get(_pkey) or "").strip()
+        if _pval and (
+            _pval.lower() in _PARTY_NOISE
+            or re.fullmatch(r"(rs\.?|pkr)?\s*[\d,]+(?:\.\d+)?", _pval, re.IGNORECASE)
+        ):
+            entities.pop(_pkey, None)
 
     if intent == "record_payment":
 

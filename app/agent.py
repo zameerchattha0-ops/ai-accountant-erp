@@ -5842,6 +5842,10 @@ def _preference_memory_hint(
 
     questions: List[str],
 
+    *,
+
+    amount: Optional[float] = None,
+
 ) -> str:
 
     """Clarification-memory hint.
@@ -5854,6 +5858,8 @@ def _preference_memory_hint(
 
     reply SAME to reuse") - one round, no extra calls.
 
+    Never nudge CASH on high-value (>= 25,000 PKR) transactions.
+
     """
 
     from app.services import preference_service
@@ -5864,9 +5870,27 @@ def _preference_memory_hint(
 
         key = preference_service.preference_key_for_question(q)
 
-        if key and org_prefs.get(key):
+        val = org_prefs.get(key) if key else None
 
-            return f"previously: {org_prefs[key]} - reply SAME to reuse"
+        if not val:
+
+            continue
+
+        if (
+
+            key in ("payment_method", "payment_type")
+
+            and str(val).strip().upper() == "CASH"
+
+            and amount is not None
+
+            and amount >= 25000.0
+
+        ):
+
+            continue
+
+        return f"previously: {val} - reply SAME to reuse"
 
     return ""
 
@@ -9998,7 +10022,26 @@ async def execute(
             ):
                 _cls_ents["transaction_nature"] = _cls_nat
             if getattr(classification, "account_hint_code", None) and not _cls_ents.get("account_hint"):
-                _cls_ents["account_hint"] = classification.account_hint_code
+                _hint_name_l = str(getattr(classification, "account_hint_name", "") or "").lower()
+                _purpose_u = str(_cls_ents.get("transaction_purpose") or "").upper()
+                _repair_text_l = " ".join(
+                    str(_cls_ents.get(k) or "") for k in ("description", "item_description", "reason")
+                ).lower() + " " + (user_message or "").lower()
+                _is_repair_ctx = _purpose_u == "REPAIRS_MAINTENANCE" or bool(
+                    re.search(r"\b(?:repair|repairs|repaired|maintenance|overhaul|servicing)\b", _repair_text_l)
+                )
+                _hint_is_wrong_for_repair = (
+                    _is_repair_ctx
+                    and (
+                        str(classification.account_hint_code) in ("6131", "6140", "6120", "6151", "6010")
+                        or any(
+                            w in _hint_name_l
+                            for w in ("utilit", "electric", "water", "gas", "internet", "rent", "salar", "freight")
+                        )
+                    )
+                )
+                if not _hint_is_wrong_for_repair:
+                    _cls_ents["account_hint"] = classification.account_hint_code
 
         await _log_step(session_id, "CLASSIFICATION", {
 
@@ -10039,6 +10082,46 @@ async def execute(
         })
 
         _phase_elapsed("classification.done", nature=classification.transaction_nature)
+
+        # Ambiguous asset spend (e.g. "Spent 85,000 on the generator"):
+        # never silently capitalize as a new fixed asset when the owner did not
+        # clarify repair/maintenance vs capital overhaul vs new purchase.
+        _ambig_asset_spend_q = _ambiguous_asset_spend_question(
+            user_message,
+            entities=getattr(execution_plan, "extracted_entities", None) or {},
+            prior_qa=prior_qa,
+        )
+        if _ambig_asset_spend_q and approved_tool_calls is None:
+            _ambig_options = [
+                "Repair or routine maintenance (Expense)",
+                "Major overhaul / upgrade extending useful life (Fixed Asset)",
+                "Purchased a new asset (Fixed Asset)",
+            ]
+            await _update_status(session_id, ExecutionStatus.AWAITING_CLARIFICATION)
+            await create_clarification(
+                session_id=session_id,
+                question=_ambig_asset_spend_q,
+                required_fields=["transaction_purpose"],
+                options=_ambig_options,
+                reason=json.dumps({
+                    "intent": execution_plan.intent,
+                    "extracted_entities": execution_plan.extracted_entities,
+                    "missing_fields": ["transaction_purpose"],
+                    "requires_confirmation": False,
+                }, default=str),
+            )
+            await _log_step(session_id, "AWAITING_CLARIFICATION", {
+                "source": "ambiguous_asset_spend",
+                "question": _ambig_asset_spend_q,
+            })
+            return AgentResponse(
+                status=ExecutionStatus.AWAITING_CLARIFICATION,
+                execution_id=session_id,
+                question=_ambig_asset_spend_q,
+                options=_ambig_options,
+                required_information=["transaction_purpose"],
+                requires_user_input=True,
+            )
 
 
 
@@ -10335,9 +10418,19 @@ async def execute(
 
             # ("previously: cash - reply SAME to reuse").
 
+            _hint_amt: Optional[float] = None
+            try:
+                _raw_amt = (execution_plan.extracted_entities or {}).get("amount")
+                if _raw_amt is not None:
+                    _hint_amt = float(_raw_amt)
+            except (TypeError, ValueError):
+                _hint_amt = None
+
             memory_hint = _preference_memory_hint(
 
-                org_prefs, execution_plan.clarification_questions
+                org_prefs, execution_plan.clarification_questions,
+
+                amount=_hint_amt,
 
             )
 
@@ -17052,10 +17145,22 @@ async def resume_with_clarification(
             _ans_strip_low = answer.lower().strip(" .)'\"")
             if (
                 answer.strip().upper() in ("OWNER_DRAWING", "EQUITY_DRAWING")
-                or any(k in _ans_strip_low for k in ("owner's drawing", "owner drawing", "drawings against owner"))
+                or any(
+                    k in _ans_strip_low
+                    for k in (
+                        "owner's drawing",
+                        "owner drawing",
+                        "owner withdrawal",
+                        "drawings against owner",
+                        "personal use",
+                        "personal withdrawal",
+                        "for myself",
+                    )
+                )
             ):
                 merged_entities["transaction_nature"] = "OWNER_DRAWING"
                 merged_entities["intent"] = "create_compound_journal"
+                intent = "create_compound_journal"
                 missing_fields = [
                     f for f in missing_fields
                     if f not in ("transaction_purpose", "settlement_position", "account_type", "transaction_nature", "resolution")
@@ -19856,6 +19961,52 @@ _NON_RECOVERABLE_BLOCK_RE = re.compile(
     r"already disposed|already written off|period is closed|closed accounting period",
     re.IGNORECASE,
 )
+
+_AMBIGUOUS_ASSET_SPEND_RE = re.compile(
+    r"\b(?:spent|paid|put)\b.{0,45}?\bon\s+(?:the|my|our)\s+"
+    r"(generator|machine|machinery|van|truck|car|vehicle|laptop|computer|printer|"
+    r"ac|air\s*conditioner|equipment|building|office|warehouse)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_ASSET_TREATMENT_RE = re.compile(
+    r"\b(?:buy|bought|purchase|purchased|acquire|acquired|new|repair|repairs|repaired|"
+    r"maintenance|service|serviced|servicing|overhaul|overhauled|upgrade|upgraded|"
+    r"fix|fixed|replace|replaced|rent|lease|insur(?:e|ance))\b",
+    re.IGNORECASE,
+)
+
+
+def _ambiguous_asset_spend_question(
+    user_message: str,
+    *,
+    entities: Dict[str, Any],
+    prior_qa: Sequence[Dict[str, Any]],
+) -> Optional[str]:
+    """Ask repair vs overhaul vs new purchase for vague 'Spent X on the <asset>' prompts."""
+    if prior_qa:
+        return None
+    msg = str(user_message or "").strip()
+    m = _AMBIGUOUS_ASSET_SPEND_RE.search(msg)
+    if not m:
+        return None
+    if _EXPLICIT_ASSET_TREATMENT_RE.search(msg):
+        return None
+    if str(entities.get("transaction_purpose") or "").upper() == "REPAIRS_MAINTENANCE":
+        return None
+    asset_word = m.group(1).strip()
+    raw_amt = entities.get("amount")
+    amt_str = ""
+    try:
+        if raw_amt is not None and float(raw_amt) > 0:
+            amt_str = f"PKR {float(raw_amt):,.0f} "
+    except (TypeError, ValueError):
+        amt_str = ""
+    return (
+        f"Before I record this {amt_str}spend on the {asset_word}, what kind of spend was it?\n"
+        "1. Repair or routine maintenance (recorded as an operating expense)\n"
+        "2. Major overhaul / upgrade extending useful life (capitalized as a fixed asset)\n"
+        "3. Purchased a new asset (capitalized as a fixed asset)"
+    )
 
 
 def _is_non_recoverable_block(rows: Sequence[Any]) -> bool:
