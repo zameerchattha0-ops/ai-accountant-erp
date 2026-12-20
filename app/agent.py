@@ -7922,7 +7922,7 @@ async def execute(
 
         _preliminary = _preliminary_extraction(user_message)
         _early_disagg = None
-        if getattr(_settings, "multi_item_disaggregator_enabled", True):
+        if approved_tool_calls is None and getattr(_settings, "multi_item_disaggregator_enabled", True):
             try:
                 from app.multi_item_disaggregator import disaggregate_conversational_items
                 _early_disagg = await disaggregate_conversational_items(user_message, entities=_preliminary)
@@ -9382,7 +9382,7 @@ async def execute(
         if not execution_plan.extracted_entities.get("payment_method") and execution_plan.extracted_entities.get("payment_channel"):
             execution_plan.extracted_entities["payment_method"] = execution_plan.extracted_entities["payment_channel"]
 
-        if getattr(settings, "multi_item_disaggregator_enabled", True):
+        if approved_tool_calls is None and getattr(settings, "multi_item_disaggregator_enabled", True):
             _existing_li = execution_plan.extracted_entities.get("line_items")
             _li_needs_enrichment = not _existing_li or (
                 isinstance(_existing_li, list)
