@@ -3454,6 +3454,53 @@ def plan(
 
     #    so the questionnaire below contains ONLY genuine gaps.
 
+    # Strip stale FIXED_ASSET fields that must never leak into supplier payments.
+    if intent in ("record_payment", "record_supplier_payment"):
+        for _stale_fa in ("useful_life_years", "useful_life", "depreciation_method", "salvage_value"):
+            entities.pop(_stale_fa, None)
+        if str(entities.get("transaction_nature") or "").upper() == "FIXED_ASSET":
+            entities.pop("transaction_nature", None)
+
+    # Ensure any WHT exemption/deduction answer from clarification history is
+    # preserved even across CLARIFICATION_DIVERTED / execute() re-runs.
+    if (
+        intent in ("record_payment", "record_supplier_payment")
+        and not entities.get("wht_status")
+        and not entities.get("wht_decision")
+        and entities.get("wht_exempt") is None
+        and entities.get("wht_rate_percent") is None
+    ):
+        from app.services.tax_service import parse_wht_answer_fallback
+        _wht_ctx = " ".join(
+            str(entities.get(k) or "") for k in ("item_description", "description", "notes")
+        )
+        # Walk newest -> oldest so a later explicit user correction wins.
+        for _qa in reversed(clarification_history or []):
+            if not isinstance(_qa, dict):
+                continue
+            _q_ans = str(_qa.get("answer") or "").strip()
+            if not _q_ans:
+                continue
+            _q_txt = str(_qa.get("question") or "").lower()
+            _is_wht_q = (
+                "wht" in _q_txt
+                or "withhold" in _q_txt
+                or "exemption" in _q_txt
+                or "certificate" in _q_txt
+                or _qa.get("field") == "wht_certificate"
+            )
+            _parsed_wht = parse_wht_answer_fallback(
+                _q_ans,
+                context_text=_wht_ctx,
+                supplier_name=str(entities.get("supplier_name") or ""),
+                payment_category=entities.get("payment_category"),
+                payee_type=entities.get("payee_type"),
+                allow_numeric_choice=_is_wht_q,
+            )
+            if _parsed_wht:
+                entities.update(_parsed_wht)
+                break
+
     if (
         intent == "record_expense"
         and str(entities.get("transaction_purpose") or "").upper() == "REPAIRS_MAINTENANCE"

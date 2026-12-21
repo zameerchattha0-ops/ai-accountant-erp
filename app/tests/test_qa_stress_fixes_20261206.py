@@ -1118,6 +1118,145 @@ class TestLiveQaPolish20261207:
         assert "agent.single_hop_deferred_for_confirmation" in agent_src
         assert '_raw_sh_nat = str(merged_entities.get("transaction_nature") or "").upper()' in agent_src
 
+    def test_wht_negation_safe_parser_and_llm_category_mapping(self):
+        from app.services.tax_service import parse_wht_answer_fallback, resolve_section_153_rate
+
+        # Negation MUST NEVER flip to EXEMPT
+        r1 = parse_wht_answer_fallback("NO EXEMPTION CERTIFICATE", supplier_name="Kissan Traders")
+        assert r1["wht_status"] == "DEDUCT"
+        assert r1["wht_exempt"] is False
+        assert r1["wht_rate_percent"] == 5.5
+
+        r2 = parse_wht_answer_fallback("NO CERTIFICATE PROVIDED", supplier_name="Kissan Traders")
+        assert r2["wht_status"] == "DEDUCT"
+        assert r2["wht_exempt"] is False
+
+        r3 = parse_wht_answer_fallback("BANK, TODAY & NO EXEMPTION CERTIFICATE", supplier_name="Kissan Traders")
+        assert r3["wht_status"] == "DEDUCT"
+        assert r3["wht_exempt"] is False
+
+        # Positive exemption & explicit 0% still resolve to EXEMPT
+        r4 = parse_wht_answer_fallback("YES, PROVIDED TAX EXEMPTION CERTIFICATE")
+        assert r4["wht_status"] == "EXEMPT"
+        assert r4["wht_exempt"] is True
+        assert r4["wht_rate_percent"] == 0.0
+
+        r5 = parse_wht_answer_fallback("0% RATE")
+        assert r5["wht_status"] == "EXEMPT"
+        assert r5["wht_exempt"] is True
+        assert r5["wht_rate_percent"] == 0.0
+
+        # Structured LLM category/payee maps deterministically without keywords
+        assert resolve_section_153_rate(payment_category="GOODS", payee_type="INDIVIDUAL_AOP") == (5.5, "GOODS_INDIVIDUAL")
+        assert resolve_section_153_rate(payment_category="GOODS", payee_type="COMPANY") == (5.0, "GOODS_CORP")
+        assert resolve_section_153_rate(payment_category="IT_SERVICES", payee_type="COMPANY") == (4.0, "IT_SERVICES")
+
+    @pytest.mark.asyncio
+    async def test_wht_4_tier_resolution_db_then_schedule(self, monkeypatch):
+        from app import database
+        from app.services.tax_service import resolve_wht_rate_with_db_and_schedule
+
+        async def fake_fetch_many_empty(table, filters=None, limit=50):
+            return [
+                {"name": "WHT on Services 8%", "rate_percent": 8.0, "is_active": True},
+                {"name": "WHT on Imports 6%", "rate_percent": 6.0, "is_active": True},
+            ]
+
+        monkeypatch.setattr(database, "fetch_many", fake_fetch_many_empty)
+        res = await resolve_wht_rate_with_db_and_schedule(
+            ORG_ID,
+            payment_category="GOODS",
+            payee_type="INDIVIDUAL_AOP",
+            supplier_name="Kissan Traders",
+        )
+        assert res["source"] == "section_153_schedule"
+        assert res["rate_percent"] == 5.5
+        assert res["needs_research"] is False
+
+        async def fake_fetch_many_goods(table, filters=None, limit=50):
+            return [{"name": "WHT on Goods 4.5%", "rate_percent": 4.5, "is_active": True}]
+
+        monkeypatch.setattr(database, "fetch_many", fake_fetch_many_goods)
+        res_db = await resolve_wht_rate_with_db_and_schedule(
+            ORG_ID,
+            payment_category="GOODS",
+            payee_type="INDIVIDUAL_AOP",
+            supplier_name="Kissan Traders",
+        )
+        assert res_db["source"] == "saved_tax_rates"
+        assert res_db["rate_percent"] == 4.5
+
+    def test_planner_preserves_wht_deduct_and_strips_stale_fixed_asset_on_payment(self):
+        from app.planner import plan as run_planner
+
+        p = run_planner(
+            "Gave Kissan Traders 70,000\n[User direction update]: BANK, TODAY & NO EXEMPTION CERTIFICATE",
+            clarification_history=[
+                {
+                    "question": "Has Kissan Traders provided a Section 153 exemption certificate?",
+                    "answer": "BANK, TODAY & NO EXEMPTION CERTIFICATE",
+                    "field": "wht_certificate",
+                }
+            ],
+            prefill_entities={
+                "semantic_intent": "record_payment",
+                "amount": 70000.0,
+                "supplier_name": "Kissan Traders",
+                "payment_method": "BANK_TRANSFER",
+                "transaction_date": "2026-12-20",
+                "transaction_nature": "FIXED_ASSET",
+                "useful_life_years": 5,
+                "depreciation_method": "STRAIGHT_LINE",
+                "salvage_value": 0.0,
+            },
+        )
+        assert "wht_certificate" not in p.missing_fields
+        assert p.extracted_entities.get("wht_status") == "DEDUCT"
+        assert p.extracted_entities.get("wht_exempt") is False
+        assert p.extracted_entities.get("wht_rate_percent") == 5.5
+        assert "useful_life_years" not in p.extracted_entities
+        assert "depreciation_method" not in p.extracted_entities
+        assert "salvage_value" not in p.extracted_entities
+        assert p.extracted_entities.get("transaction_nature") != "FIXED_ASSET"
+
+    @pytest.mark.asyncio
+    async def test_cumulative_synthesis_uses_llm_wht_and_category_fields(self):
+        import json as _json
+        from app.conversational_manager import synthesize_cumulative_dialogue_intent
+
+        class _FakeLlm:
+            async def generate_text_light(self, prompt: str):
+                return _json.dumps({
+                    "next_action": "PROCEED",
+                    "resolved_intent": "record_payment",
+                    "diversion_reason": None,
+                    "updated_entities": {
+                        "payment_method": "BANK_TRANSFER",
+                        "transaction_date": "2026-12-20",
+                        "wht_status": "DEDUCT",
+                        "wht_exempt": False,
+                        "payment_category": "GOODS",
+                        "payee_type": "INDIVIDUAL_AOP",
+                    },
+                    "reasoning": "User answered all questions with no exemption certificate.",
+                })
+
+        out = await synthesize_cumulative_dialogue_intent(
+            user_request="Gave Kissan Traders 70,000",
+            history=[],
+            current_entities={"amount": 70000.0, "supplier_name": "Kissan Traders"},
+            latest_question="Payment method, date, and WHT certificate?",
+            user_reply="BANK, TODAY & NO EXEMPTION CERTIFICATE",
+            missing_fields=["payment_type", "transaction_date", "wht_certificate"],
+            client=_FakeLlm(),
+        )
+        assert out["next_action"] == "PROCEED"
+        ents = out["entities"]
+        assert ents["wht_status"] == "DEDUCT"
+        assert ents["wht_exempt"] is False
+        assert ents["wht_rate_percent"] == 5.5
+        assert ents["wht_category"] == "GOODS_INDIVIDUAL"
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

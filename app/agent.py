@@ -17165,10 +17165,28 @@ async def resume_with_clarification(
                         intent in ("create_compound_journal", "split_transaction", "compound_journal")
                         and _res_intent in ("create_compound_journal", "split_transaction", "compound_journal", "")
                     )
-                    if _next_act == "DIVERT" or (
-                        _res_intent
-                        and _res_intent != intent
-                        and not _compatible_compound
+                    _same_workflow_divert = (
+                        _next_act == "DIVERT"
+                        and (not _res_intent or _res_intent == intent)
+                        and any(
+                            p in str(_synth_res.get("diversion_reason") or _synth_res.get("reasoning") or "").lower()
+                            for p in (
+                                "all material facts",
+                                "all mandatory parameters",
+                                "now confirmed",
+                                "now resolved",
+                                "ready to proceed",
+                                "user's latest answer confirms",
+                            )
+                        )
+                    )
+                    if (
+                        (_next_act == "DIVERT" and not _same_workflow_divert)
+                        or (
+                            _res_intent
+                            and _res_intent != intent
+                            and not _compatible_compound
+                        )
                     ):
                         _divert_to_reasoning = True
                         _divert_reason = _synth_res.get("diversion_reason") or _synth_res.get("reasoning") or f"Intent diverted from {intent} to {_res_intent or 'full reasoning'}"
@@ -17333,27 +17351,34 @@ async def resume_with_clarification(
                             break
                     else:
                         merged_entities["account_type"] = ans_up
-                elif any(k in part.lower() for k in ("exemption certificate", "certificate provided", "exempt", "has certificate", "certificate available", "valid certificate", "zero tax", "no tax", "no wht", "no deduction", "deduct", "withhold", "tax deduction", "no certificate", "without certificate")) or (part.strip().lower() in ("1", "2", "3", "4", "a", "b", "c", "d", "(a)", "(b)", "(c)", "(d)", "(1)", "(2)", "(3)", "(4)") and "wht_certificate" in missing_fields):
-                    ans_low = part.lower()
-                    if any(k in ans_low for k in ("exemption certificate", "certificate provided", "exempt", "has certificate", "certificate available", "valid certificate", "0%", "zero tax", "no tax", "no wht", "no deduction", "pay in full", "pay full")) or ans_low in ("1", "a", "(a)", "(1)"):
-                        merged_entities["wht_status"] = "EXEMPT"
-                        merged_entities["wht_decision"] = "EXEMPT"
-                        merged_entities["wht_exempt"] = True
-                        merged_entities["wht_rate_percent"] = 0.0
-                    else:
-                        merged_entities["wht_status"] = "DEDUCT"
-                        merged_entities["wht_decision"] = "DEDUCT"
-                        merged_entities["wht_exempt"] = False
-                        from app.services.tax_service import resolve_section_153_rate
-                        m_pct = re.search(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", ans_low)
-                        if m_pct:
-                            merged_entities["wht_rate_percent"] = float(m_pct.group(1))
-                        else:
-                            sname = str(merged_entities.get("supplier_name") or "")
-                            is_corp = any(k in sname.lower() for k in ("pvt", "limited", "ltd", "inc", "corp", "llc", "company", "co."))
-                            context_text = f"{ans_low} {merged_entities.get('item_description') or ''} {merged_entities.get('description') or ''} {merged_entities.get('notes') or ''}"
-                            rate, _ = resolve_section_153_rate(context_text, payee_is_corporate=is_corp)
-                            merged_entities["wht_rate_percent"] = rate
+                elif any(k in part.lower() for k in ("exemption certificate", "certificate provided", "exempt", "has certificate", "certificate available", "valid certificate", "zero tax", "no tax", "no wht", "no deduction", "deduct", "withhold", "tax deduction", "no certificate", "without certificate", "no exemption", "not exempt")) or re.search(r"\b\d+(?:\.\d+)?\s*(?:%|percent)\b", part.lower()) or (part.strip().lower() in ("1", "2", "3", "4", "a", "b", "c", "d", "(a)", "(b)", "(c)", "(d)", "(1)", "(2)", "(3)", "(4)") and "wht_certificate" in missing_fields):
+                    from app.services.tax_service import (
+                        parse_wht_answer_fallback as _parse_wht_fb,
+                        resolve_wht_rate_with_db_and_schedule as _resolve_wht_chain,
+                    )
+                    _ctx_wht = f"{merged_entities.get('item_description') or ''} {merged_entities.get('description') or ''} {merged_entities.get('notes') or ''}"
+                    _parsed_wht = _parse_wht_fb(
+                        part,
+                        context_text=_ctx_wht,
+                        supplier_name=str(merged_entities.get("supplier_name") or ""),
+                        payment_category=merged_entities.get("payment_category"),
+                        payee_type=merged_entities.get("payee_type"),
+                        allow_numeric_choice=("wht_certificate" in missing_fields),
+                    )
+                    if _parsed_wht:
+                        merged_entities.update(_parsed_wht)
+                        if not _parsed_wht.get("wht_exempt") and not re.search(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", part.lower()):
+                            _tier = await _resolve_wht_chain(
+                                organization_id,
+                                payment_category=merged_entities.get("payment_category"),
+                                payee_type=merged_entities.get("payee_type"),
+                                context_text=f"{part} {_ctx_wht}",
+                                supplier_name=str(merged_entities.get("supplier_name") or ""),
+                            )
+                            merged_entities["wht_rate_percent"] = _tier["rate_percent"]
+                            merged_entities["wht_rate_source"] = _tier["source"]
+                            merged_entities["wht_rate_label"] = _tier["label"]
+                            merged_entities["wht_category"] = _tier["category_code"]
                 elif any(k in part.upper() for k in ("REGISTERED_ACTIVE", "REGISTERED ACTIVE", "ACTIVE ON ATL", "ACTIVE", "ATL", "REGISTERED_INACTIVE", "INACTIVE", "SUSPENDED", "UNREGISTERED", "NON-REGISTERED")) or (part.strip().lower() in ("a", "b", "c", "1", "2", "3", "(a)", "(b)", "(c)") and "sales_tax_status" in missing_fields):
                     ans_up = part.upper()
                     ans_clean = part.strip().lower()
@@ -17419,12 +17444,76 @@ async def resume_with_clarification(
                 merged_entities.setdefault("item_description", desc_known)
                 merged_entities.setdefault("description", desc_known)
 
+        # Strip stale FIXED_ASSET fields that must never leak into supplier payments.
+        if intent in ("record_payment", "record_supplier_payment"):
+            for _stale_fa in ("useful_life_years", "useful_life", "depreciation_method", "salvage_value"):
+                merged_entities.pop(_stale_fa, None)
+            if str(merged_entities.get("transaction_nature") or "").upper() == "FIXED_ASSET":
+                merged_entities.pop("transaction_nature", None)
+
         # Sync payment_method <-> payment_type alias and check remaining missing fields
         if merged_entities.get("payment_method") and not merged_entities.get("payment_type"):
             merged_entities["payment_type"] = merged_entities["payment_method"]
         elif merged_entities.get("payment_type") and not merged_entities.get("payment_method"):
             merged_entities["payment_method"] = merged_entities["payment_type"]
         still_missing = [f for f in missing_fields if merged_entities.get(f) in (None, "", [])]
+        if (
+            merged_entities.get("wht_status")
+            or merged_entities.get("wht_decision")
+            or merged_entities.get("wht_exempt") is not None
+            or merged_entities.get("wht_rate_percent") is not None
+        ):
+            still_missing = [f for f in still_missing if f != "wht_certificate"]
+
+        # Deterministic missing-dependency check: BANK payment with 0 bank_accounts configured.
+        if (
+            not still_missing
+            and intent in ("record_payment", "record_supplier_payment")
+            and "BANK" in str(merged_entities.get("payment_method") or "").upper()
+            and not merged_entities.get("bank_account_id")
+        ):
+            try:
+                from app.repositories import bank_repository as _pf_bank_repo
+                _pf_banks = await _pf_bank_repo.list_bank_accounts(organization_id, is_active=True, limit=10) or []
+            except Exception:
+                _pf_banks = None
+            if _pf_banks == []:
+                _bank_q = (
+                    "You don't have any bank accounts set up yet in Banking. "
+                    "Would you like to record this payment from **Cash in Hand** instead, "
+                    "or set up a bank account first?"
+                )
+                _bank_opts = [
+                    "Pay from Cash in Hand instead",
+                    "Create a new bank account",
+                ]
+                await asyncio.gather(
+                    create_clarification(
+                        session_id=session_id,
+                        question=_bank_q,
+                        required_fields=["payment_type"],
+                        options=_bank_opts,
+                        reason=json.dumps({
+                            "intent": intent,
+                            "extracted_entities": merged_entities,
+                            "missing_fields": ["payment_type"],
+                        }),
+                    ),
+                    _update_status(session_id, ExecutionStatus.AWAITING_CLARIFICATION),
+                    _log_step(session_id, "AWAITING_CLARIFICATION", {
+                        "source": "missing_bank_account",
+                        "intent": intent,
+                    }),
+                )
+                return AgentResponse(
+                    status=ExecutionStatus.AWAITING_CLARIFICATION,
+                    execution_id=session_id,
+                    question=_bank_q,
+                    options=_bank_opts,
+                    question_options=[[{"value": o, "label": o} for o in _bank_opts]],
+                    required_information=["payment_type"],
+                    requires_user_input=True,
+                )
 
         if still_missing:
             from app.conversational_manager import (

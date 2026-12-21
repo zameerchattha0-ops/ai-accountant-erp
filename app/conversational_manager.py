@@ -1185,12 +1185,18 @@ async def synthesize_cumulative_dialogue_intent(
                 f"FIELDS PREVIOUSLY THOUGHT MISSING:\n{missing_str}\n\n"
                 "INSTRUCTIONS:\n"
                 "1. Decide the authentic next step based on the user's message & final goal:\n"
-                "   - PROCEED: the message supplies/confirms details needed to continue/finalize the transaction.\n"
+                "   - PROCEED: the message answers your question, supplies/confirms details (payment method, date, WHT certificate status, rate, etc.), or clarifies ambiguity within the SAME workflow. IMPORTANT: replying 'BANK, TODAY & NO EXEMPTION CERTIFICATE', 'NO CERTIFICATE PROVIDED', 'YES, EXEMPT', or '0%' to a payment question is ALWAYS PROCEED — NEVER DIVERT.\n"
                 "   - ASK_CLARIFICATION: an essential accounting ambiguity still remains.\n"
-                "   - DIVERT: the user changed the goal/workflow (e.g., switched from expense to purchase order/invoice/fixed asset,\n"
-                "     changed line items structurally, asked to inspect balances/ledger first, or asked to reverse an entry).\n"
+                "   - DIVERT: ONLY when the user explicitly changes the goal/workflow (e.g., switched from expense to purchase order/invoice/fixed asset, asked to inspect balances/ledger first, or asked to reverse an entry).\n"
                 "   - CANCEL: the user explicitly wants to stop or discard the pending action.\n"
-                "2. Extract any updated entity fields (e.g., payment_method, bank_name, useful_life_years, depreciation_method, supplier_name, transaction_date, transaction_nature).\n"
+                "2. Extract any updated entity fields (payment_method, bank_name, useful_life_years, depreciation_method, supplier_name, transaction_date, transaction_nature).\n"
+                "   - For withholding tax (WHT) answers, pay strict attention to negation ('NO exemption certificate' means wht_status='DEDUCT', wht_exempt=false — NEVER EXEMPT!):\n"
+                "     * wht_status: 'EXEMPT' | 'DEDUCT' | null\n"
+                "     * wht_exempt: true | false | null\n"
+                "     * wht_rate_percent: explicit numeric rate (e.g. 0, 5.5, 10) or null\n"
+                "     * payment_category: 'GOODS' | 'IT_SERVICES' | 'PROFESSIONAL_SERVICES' | 'SPECIFIED_SERVICES' | 'CONTRACTS' | 'ADVERTISING' | 'OTHER_SERVICES' | null\n"
+                "     * payee_type: 'COMPANY' | 'INDIVIDUAL_AOP' | null\n"
+                "   - Consumables and farm inputs (urea, fertilizer, seeds, pesticides, diesel, raw materials) are GOODS / INVENTORY / OPERATING_EXPENSE — NEVER FIXED_ASSET.\n"
                 "3. Output STRICT JSON ONLY matching:\n"
                 "{\n"
                 "  \"next_action\": \"PROCEED|ASK_CLARIFICATION|DIVERT|CANCEL\",\n"
@@ -1287,12 +1293,37 @@ async def synthesize_cumulative_dialogue_intent(
         merged["useful_life_years"] = int(m_life.group(1))
         merged["useful_life"] = int(m_life.group(1))
 
-    # WHT Exemption Certificate check
-    if not merged.get("wht_status") and any(k in text_to_scan.lower() for k in ("exemption certificate", "certificate provided", "exempt", "has certificate", "0% wht", "zero tax", "no deduction")):
-        merged["wht_status"] = "EXEMPT"
+    # WHT Exemption Certificate check (negation-safe offline fallback; LLM fields above take priority)
+    if not merged.get("wht_status") and merged.get("wht_exempt") is None:
+        from app.services.tax_service import parse_wht_answer_fallback
+        _wht_parsed = parse_wht_answer_fallback(
+            raw_reply or text_to_scan,
+            context_text=text_to_scan,
+            supplier_name=str(merged.get("supplier_name") or ""),
+            payment_category=merged.get("payment_category"),
+            payee_type=merged.get("payee_type"),
+        )
+        if _wht_parsed:
+            merged.update(_wht_parsed)
+    elif str(merged.get("wht_status") or "").upper() == "EXEMPT":
         merged["wht_decision"] = "EXEMPT"
         merged["wht_exempt"] = True
         merged["wht_rate_percent"] = 0.0
+    elif str(merged.get("wht_status") or "").upper() == "DEDUCT":
+        merged["wht_decision"] = "DEDUCT"
+        merged["wht_exempt"] = False
+        if merged.get("wht_rate_percent") is None:
+            from app.services.tax_service import resolve_section_153_rate
+            _sname = str(merged.get("supplier_name") or "")
+            _is_corp = any(k in _sname.lower() for k in ("pvt", "limited", "ltd", "inc", "corp", "llc", "company", "co."))
+            _rate, _cat = resolve_section_153_rate(
+                text_to_scan,
+                payee_is_corporate=_is_corp,
+                payment_category=merged.get("payment_category"),
+                payee_type=merged.get("payee_type"),
+            )
+            merged["wht_rate_percent"] = _rate
+            merged["wht_category"] = _cat
 
     # Reversal / Undo detection (Phase 4B)
     if any(k in text_to_scan.lower() for k in ("reverse", "reversal", "undo", "void journal", "cancel journal", "cancel entry")):

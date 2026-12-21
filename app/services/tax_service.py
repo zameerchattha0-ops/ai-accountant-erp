@@ -119,13 +119,17 @@ def resolve_section_153_rate(
     payee_is_corporate: bool = False,
     has_exemption_cert: bool = False,
     custom_rate: Optional[float] = None,
+    payment_category: Optional[str] = None,
+    payee_type: Optional[str] = None,
 ) -> Tuple[float, str]:
     """Deterministically resolve Section 153 Withholding Tax rate.
 
     Rules:
     - If payee holds valid Section 153 Exemption Certificate: 0% WHT.
     - If custom rate explicitly provided: custom rate wins.
-    - Otherwise, maps payment nature & payee type to official ATL rate:
+    - If the LLM supplied structured ``payment_category`` / ``payee_type``,
+      map directly to the official ATL rate table (no brittle keyword guessing).
+    - Otherwise, falls back to keyword hints over ``text_or_nature``:
       * IT and IT-enabled services: 4%
       * Purchase of goods – companies: 5%
       * Purchase of goods – individuals/AOPs: 5.5%
@@ -142,6 +146,34 @@ def resolve_section_153_rate(
     if custom_rate is not None:
         r = float(custom_rate)
         return r, "CUSTOM"
+
+    # Prefer structured LLM-classified payee type over name heuristics.
+    pt_up = str(payee_type or "").strip().upper()
+    if pt_up in ("COMPANY", "CORPORATE", "CORP", "PVT_LTD", "LTD"):
+        is_corp = True
+    elif pt_up in ("INDIVIDUAL", "AOP", "INDIVIDUAL_AOP", "SOLE_PROPRIETOR", "PARTNERSHIP"):
+        is_corp = False
+    else:
+        is_corp = bool(payee_is_corporate)
+
+    # Prefer structured LLM-classified payment category over regex/keywords.
+    cat_up = str(payment_category or "").strip().upper()
+    _CAT_MAP: Dict[str, Tuple[float, str]] = {
+        "ADVERTISING": (1.5, "ADVERTISING_MEDIA"),
+        "ADVERTISING_MEDIA": (1.5, "ADVERTISING_MEDIA"),
+        "IT_SERVICES": (4.0, "IT_SERVICES"),
+        "PROFESSIONAL_SERVICES": (15.0, "PROFESSIONAL_SERVICES"),
+        "SPECIFIED_SERVICES": (7.0, "SPECIFIED_SERVICES"),
+        "CONTRACTS": (7.5, "CONTRACTS_CORP") if is_corp else (8.0, "CONTRACTS_INDIVIDUAL"),
+        "CONTRACTS_CORP": (7.5, "CONTRACTS_CORP"),
+        "CONTRACTS_INDIVIDUAL": (8.0, "CONTRACTS_INDIVIDUAL"),
+        "GOODS": (5.0, "GOODS_CORP") if is_corp else (5.5, "GOODS_INDIVIDUAL"),
+        "GOODS_CORP": (5.0, "GOODS_CORP"),
+        "GOODS_INDIVIDUAL": (5.5, "GOODS_INDIVIDUAL"),
+        "OTHER_SERVICES": (14.0, "OTHER_SERVICES"),
+    }
+    if cat_up in _CAT_MAP:
+        return _CAT_MAP[cat_up]
 
     t = (text_or_nature or "").lower()
 
@@ -163,18 +195,245 @@ def resolve_section_153_rate(
 
     # 5. Contracts (7.5% corp / 8% ind)
     if any(k in t for k in ("contract", "construction", "civil work", "fabrication", "turnkey")):
-        return (7.5, "CONTRACTS_CORP") if payee_is_corporate else (8.0, "CONTRACTS_INDIVIDUAL")
+        return (7.5, "CONTRACTS_CORP") if is_corp else (8.0, "CONTRACTS_INDIVIDUAL")
 
     # 6. Goods / Supplies (5% corp / 5.5% ind)
-    if any(k in t for k in ("goods", "product", "supplies", "material", "inventory", "hardware", "furniture", "stationery", "toner", "paper", "equipment", "parts")):
-        return (5.0, "GOODS_CORP") if payee_is_corporate else (5.5, "GOODS_INDIVIDUAL")
+    if any(k in t for k in ("goods", "product", "supplies", "material", "inventory", "hardware", "furniture", "stationery", "toner", "paper", "equipment", "parts", "fertilizer", "urea", "seed", "pesticide", "grain", "wheat", "feed")):
+        return (5.0, "GOODS_CORP") if is_corp else (5.5, "GOODS_INDIVIDUAL")
 
     # 7. Other services default (14%)
     if any(k in t for k in ("service", "consulting", "maintenance", "repair", "cleaning", "cater")):
         return 14.0, "OTHER_SERVICES"
 
     # Fallback: Goods vs Corporate default
-    return (5.0, "GOODS_CORP") if payee_is_corporate else (5.5, "GOODS_INDIVIDUAL")
+    return (5.0, "GOODS_CORP") if is_corp else (5.5, "GOODS_INDIVIDUAL")
+
+
+def parse_wht_answer_fallback(
+    text: str,
+    *,
+    context_text: str = "",
+    supplier_name: str = "",
+    payment_category: Optional[str] = None,
+    payee_type: Optional[str] = None,
+    allow_numeric_choice: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Negation-safe offline fallback parser for WHT exemption answers.
+
+    Checks NEGATION ("no exemption certificate", "no certificate provided",
+    "without certificate", "not exempt") BEFORE positive exemption phrases so
+    that "NO EXEMPTION CERTIFICATE" can never match "exemption certificate".
+    """
+    import re as _re
+
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower()
+
+    _NEGATION_PHRASES = (
+        "no exemption certificate",
+        "no exemption",
+        "no certificate provided",
+        "no certificate",
+        "without exemption",
+        "without certificate",
+        "not exempt",
+        "no valid certificate",
+        "certificate not provided",
+        "didn't provide",
+        "did not provide",
+        "wasn't provided",
+        "was not provided",
+        "hasn't provided",
+        "has not provided",
+        "nahi diya",
+        "nahi di",
+        "nahi hai",
+    )
+    _POSITIVE_PHRASES = (
+        "exemption certificate",
+        "certificate provided",
+        "has certificate",
+        "certificate available",
+        "valid certificate",
+        "tax exempt",
+        "is exempt",
+        "zero tax",
+        "no wht",
+        "no withholding",
+        "no deduction",
+        "pay in full",
+        "pay full",
+        "exempt",
+    )
+    _DEDUCT_PHRASES = (
+        "deduct",
+        "withhold",
+        "withholding tax",
+        "tax deduction",
+        "standard rate",
+        "statutory rate",
+        "atl rate",
+    )
+
+    # 1. Explicit numeric percentage ("0%", "5.5%", "0% rate") wins first.
+    m_pct = _re.search(r"(\d+(?:\.\d+)?)\s*(?:%|percent)", low)
+    if m_pct:
+        pct = float(m_pct.group(1))
+        if pct == 0.0:
+            return {
+                "wht_status": "EXEMPT",
+                "wht_decision": "EXEMPT",
+                "wht_exempt": True,
+                "wht_rate_percent": 0.0,
+            }
+        return {
+            "wht_status": "DEDUCT",
+            "wht_decision": "DEDUCT",
+            "wht_exempt": False,
+            "wht_rate_percent": pct,
+        }
+
+    # 2. Negation MUST be checked before positive phrases ("no exemption certificate"!).
+    has_neg = any(p in low for p in _NEGATION_PHRASES)
+    has_deduct = any(p in low for p in _DEDUCT_PHRASES)
+    if has_neg or (has_deduct and not any(p in low for p in ("no deduction", "0%", "zero tax", "no wht", "no withholding"))):
+        is_corp = any(
+            k in str(supplier_name or "").lower()
+            for k in ("pvt", "limited", "ltd", "inc", "corp", "llc", "company", "co.")
+        )
+        rate, cat_code = resolve_section_153_rate(
+            f"{low} {context_text}".strip(),
+            payee_is_corporate=is_corp,
+            payment_category=payment_category,
+            payee_type=payee_type,
+        )
+        return {
+            "wht_status": "DEDUCT",
+            "wht_decision": "DEDUCT",
+            "wht_exempt": False,
+            "wht_rate_percent": rate,
+            "wht_category": cat_code,
+        }
+
+    # 3. Positive exemption phrases (only reachable when NO negation matched).
+    if any(p in low for p in _POSITIVE_PHRASES) or (
+        allow_numeric_choice and low.strip(" .)") in ("1", "a", "(a", "(1")
+    ):
+        return {
+            "wht_status": "EXEMPT",
+            "wht_decision": "EXEMPT",
+            "wht_exempt": True,
+            "wht_rate_percent": 0.0,
+        }
+
+    # 4. Option 2/3/4 numeric reply on wht_certificate question -> deduct statutory rate.
+    if allow_numeric_choice and low.strip(" .)") in ("2", "3", "b", "c", "(b", "(c", "(2", "(3"):
+        is_corp = any(
+            k in str(supplier_name or "").lower()
+            for k in ("pvt", "limited", "ltd", "inc", "corp", "llc", "company", "co.")
+        )
+        rate, cat_code = resolve_section_153_rate(
+            f"{low} {context_text}".strip(),
+            payee_is_corporate=is_corp,
+            payment_category=payment_category,
+            payee_type=payee_type,
+        )
+        return {
+            "wht_status": "DEDUCT",
+            "wht_decision": "DEDUCT",
+            "wht_exempt": False,
+            "wht_rate_percent": rate,
+            "wht_category": cat_code,
+        }
+
+    return None
+
+
+async def resolve_wht_rate_with_db_and_schedule(
+    organization_id: Optional[uuid.UUID] = None,
+    *,
+    payment_category: Optional[str] = None,
+    payee_type: Optional[str] = None,
+    context_text: str = "",
+    supplier_name: str = "",
+    custom_rate: Optional[float] = None,
+    has_exemption_cert: bool = False,
+) -> Dict[str, Any]:
+    """4-tier WHT rate resolution: Exempt/Custom -> Saved DB tax_rates -> Section 153 schedule -> Research/Ask flag."""
+    if has_exemption_cert:
+        return {
+            "rate_percent": 0.0,
+            "category_code": "EXEMPT",
+            "label": "Section 153 Exemption Certificate (0%)",
+            "source": "exemption_certificate",
+            "needs_research": False,
+        }
+    if custom_rate is not None:
+        r = float(custom_rate)
+        return {
+            "rate_percent": r,
+            "category_code": "CUSTOM",
+            "label": f"Custom WHT rate ({r:g}%)",
+            "source": "user_custom",
+            "needs_research": False,
+        }
+
+    # Tier 1: check saved active WHT rows in public.tax_rates matching category hints.
+    cat_up = str(payment_category or "").strip().upper()
+    try:
+        from app.database import fetch_many
+        rows = await fetch_many(
+            "tax_rates",
+            filters={"is_active": True},
+            limit=50,
+        )
+        for row in (rows or []):
+            rname = str(row.get("name") or "").lower()
+            if "wht" not in rname and "withhold" not in rname:
+                continue
+            rp = row.get("rate_percent")
+            if rp is None:
+                continue
+            if cat_up == "GOODS" and ("goods" in rname or "suppl" in rname):
+                return {
+                    "rate_percent": float(rp),
+                    "category_code": "SAVED_DB_GOODS",
+                    "label": str(row.get("name")),
+                    "source": "saved_tax_rates",
+                    "needs_research": False,
+                }
+            if cat_up in ("OTHER_SERVICES", "SPECIFIED_SERVICES", "PROFESSIONAL_SERVICES", "IT_SERVICES") and "service" in rname and cat_up == "OTHER_SERVICES":
+                return {
+                    "rate_percent": float(rp),
+                    "category_code": "SAVED_DB_SERVICES",
+                    "label": str(row.get("name")),
+                    "source": "saved_tax_rates",
+                    "needs_research": False,
+                }
+    except Exception:
+        pass
+
+    # Tier 2: statutory Section 153 schedule mapped from LLM-classified category/payee.
+    is_corp = any(
+        k in str(supplier_name or "").lower()
+        for k in ("pvt", "limited", "ltd", "inc", "corp", "llc", "company", "co.")
+    )
+    rate, cat_code = resolve_section_153_rate(
+        context_text,
+        payee_is_corporate=is_corp,
+        payment_category=payment_category,
+        payee_type=payee_type,
+    )
+    info = SECTION_153_STATUTORY_RATES.get(cat_code, {})
+    return {
+        "rate_percent": rate,
+        "category_code": cat_code,
+        "label": info.get("label") or f"Section 153 WHT ({rate:g}%)",
+        "source": "section_153_schedule",
+        "needs_research": not bool(cat_up),
+    }
 
 
 def evaluate_input_tax_treatment(
