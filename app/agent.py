@@ -13426,6 +13426,66 @@ async def execute(
 
                 )
 
+                # Deterministic missing-dependency check before falling back to
+                # generic plan_incomplete: BANK payment with 0 bank_accounts configured.
+                if (
+                    execution_plan.intent in ("record_payment", "record_supplier_payment")
+                    and "BANK" in str((execution_plan.extracted_entities or {}).get("payment_method") or "").upper()
+                    and not (execution_plan.extracted_entities or {}).get("bank_account_id")
+                ):
+                    try:
+                        from app.repositories import bank_repository as _pi_bank_repo
+                        _pi_banks = await _pi_bank_repo.list_bank_accounts(organization_id, is_active=True, limit=10) or []
+                    except Exception:
+                        _pi_banks = None
+                    if _pi_banks == []:
+                        _bank_q = (
+                            "You don't have any bank accounts set up yet in Banking. "
+                            "Would you like to record this payment from **Cash in Hand** instead, "
+                            "or set up a bank account first?"
+                        )
+                        _bank_opts = [
+                            "Pay from Cash in Hand instead",
+                            "Create a new bank account",
+                        ]
+                        _bank_ld = None
+                        try:
+                            from app.living_draft import build_living_draft
+                            _bank_ld = build_living_draft(
+                                intent=execution_plan.intent,
+                                entities=execution_plan.extracted_entities or {},
+                                missing_fields=["payment_type"],
+                                session_phase="AWAITING_CLARIFICATION",
+                            ).to_dict()
+                        except Exception:
+                            pass
+                        await create_clarification(
+                            session_id=session_id,
+                            question=_bank_q,
+                            required_fields=["payment_type"],
+                            options=_bank_opts,
+                            reason=json.dumps({
+                                "intent": execution_plan.intent,
+                                "extracted_entities": execution_plan.extracted_entities or {},
+                                "missing_fields": ["payment_type"],
+                            }),
+                        )
+                        await _log_step(session_id, "AWAITING_CLARIFICATION", {
+                            "source": "missing_bank_account",
+                            "intent": execution_plan.intent,
+                        })
+                        return AgentResponse(
+                            status=ExecutionStatus.AWAITING_CLARIFICATION,
+                            execution_id=session_id,
+                            question=_bank_q,
+                            options=_bank_opts,
+                            question_options=[[{"value": o, "label": o} for o in _bank_opts]],
+                            required_information=["payment_type"],
+                            requires_user_input=True,
+                            living_draft=_bank_ld,
+                            data={"living_draft": _bank_ld} if _bank_ld else None,
+                        )
+
                 try:
 
                     _clarification = await create_clarification(
