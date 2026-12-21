@@ -1257,6 +1257,83 @@ class TestLiveQaPolish20261207:
         assert ents["wht_rate_percent"] == 5.5
         assert ents["wht_category"] == "GOODS_INDIVIDUAL"
 
+    def test_supplier_payment_living_draft_ap_wht_split_and_progression_label(self):
+        from app.living_draft import build_living_draft
+        from app.conversational_manager import build_intent_progression
+
+        ents = {
+            "supplier_name": "Kissan Traders",
+            "amount": 70000.0,
+            "payment_method": "BANK_TRANSFER",
+            "transaction_date": "2026-12-21",
+            "wht_status": "DEDUCT",
+            "wht_exempt": False,
+            "wht_rate_percent": 5.5,
+        }
+        ld = build_living_draft(
+            intent="record_payment",
+            entities=ents,
+            missing_fields=[],
+            session_phase="AWAITING_CONFIRMATION",
+        )
+        assert ld.document_type == "Supplier Payment Voucher"
+        assert ld.voucher_preview[0].account_code == "2010"
+        assert "Kissan Traders" in ld.voucher_preview[0].account_name
+        assert ld.voucher_preview[0].debit == 70000.0
+        assert ld.voucher_preview[1].account_code == "2120"
+        assert ld.voucher_preview[1].credit == 3850.0
+        assert ld.voucher_preview[2].account_code == "1010"
+        assert ld.voucher_preview[2].credit == 66150.0
+
+        ld.attach_interactive_artifact()
+        wht_ctrl = next(c for c in ld.interactive_artifact["controls"] if c["control_id"] == "wht_toggle")
+        assert wht_ctrl["toggle"]["is_enabled"] is True
+        assert wht_ctrl["toggle"]["rate_percent"] == 5.5
+        assert wht_ctrl["toggle"]["wht_deduction_amount"] == 3850.0
+        assert wht_ctrl["toggle"]["net_payable_amount"] == 66150.0
+
+        prog = build_intent_progression(
+            intent="record_payment",
+            entities={**ents, "transaction_nature": "OPERATING_EXPENSE"},
+            missing_fields=[],
+            status="reviewing",
+        )
+        cls_fact = next(f for f in prog["verified_facts"] if f["label"] == "Classification")
+        assert "Supplier Payment" in cls_fact["value"]
+        assert "Operating Expense" not in cls_fact["value"]
+
+    @pytest.mark.asyncio
+    async def test_maybe_missing_bank_account_clarification_when_empty(self, monkeypatch):
+        from app import agent as agent_mod
+        from app.repositories import bank_repository
+
+        async def fake_banks(org_id, is_active=True, limit=10):
+            return []
+
+        async def fake_create_clar(**kwargs):
+            return {"question": kwargs["question"]}
+
+        async def fake_update_status(*args, **kwargs):
+            return None
+
+        async def fake_log_step(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(bank_repository, "list_bank_accounts", fake_banks)
+        monkeypatch.setattr(agent_mod, "create_clarification", fake_create_clar)
+        monkeypatch.setattr(agent_mod, "_update_status", fake_update_status)
+
+        resp = await agent_mod._maybe_missing_bank_account_clarification(
+            organization_id=ORG_ID,
+            session_id=uuid.uuid4(),
+            intent="record_payment",
+            entities={"supplier_name": "Kissan Traders", "amount": 70000.0, "payment_method": "BANK_TRANSFER"},
+            log_step_fn=fake_log_step,
+        )
+        assert resp is not None
+        assert resp.required_information == ["payment_type"]
+        assert resp.options == ["Pay from Cash in Hand instead", "Create a new bank account"]
+
 
 class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
     @pytest.mark.asyncio

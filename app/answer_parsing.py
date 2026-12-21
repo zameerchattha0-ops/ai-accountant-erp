@@ -47,6 +47,12 @@ CANONICAL_FIELD_ENDPOINTS: Dict[str, str] = {
     "settlement_position": "Settlement treatment: PAID_NOW, OUTSTANDING (payable/pay later), PREPAID, or SETTLE_EXISTING_PAYABLE.",
     "account_name": "Specific ledger account name to post to.",
     "line_items": "Prices, quantities, or details of multiple item lines (e.g. 'tables 10000 each and chairs 3000 each').",
+    "wht_certificate": "Whether supplier provided a Section 153 WHT exemption certificate: EXEMPT (valid certificate / 0%) or DEDUCT (no certificate / withhold tax).",
+    "wht_status": "EXEMPT if valid exemption certificate or 0% WHT; DEDUCT if no certificate or tax must be withheld.",
+    "wht_exempt": "true if exempt / 0% WHT; false if NO exemption certificate / deduct tax.",
+    "wht_rate_percent": "Explicit numeric withholding tax rate percentage (e.g. 0, 5.5, 10) if stated.",
+    "payment_category": "GOODS | IT_SERVICES | PROFESSIONAL_SERVICES | SPECIFIED_SERVICES | CONTRACTS | ADVERTISING | OTHER_SERVICES.",
+    "payee_type": "COMPANY or INDIVIDUAL_AOP.",
 }
 
 _SYSTEM_INSTRUCTION = (
@@ -64,7 +70,9 @@ _SYSTEM_INSTRUCTION = (
     "  * Depreciation method: 'straight line', 'equal monthly', 'sl' -> 'STRAIGHT_LINE'; 'reducing balance', 'written down', 'rb', '15%' -> 'REDUCING_BALANCE'; 'none', 'cost only' -> 'NONE'.\n"
     "  * Salvage value: '0', 'zero', 'none', 'nil', 'scrap 0' -> '0'; or numeric amount.\n"
     "  * Payment method / type: 'bank', 'bank transfer', 'online', 'meezan', 'hbl', 'wire' -> 'BANK'; 'cash', 'cash in hand' -> 'CASH'; 'credit', 'pay later', 'bill', 'udhaar' -> 'CREDIT'.\n"
-    "  * Amount: parse numeric values, e.g. '50000', '50k', 'Rs 50,000' -> '50000'.\n"
+    "  * Amount: parse numeric values including South Asian units, e.g. '50000', '50k', '50 lakh' -> '5000000', '1 crore' -> '10000000', 'Rs 50,000' -> '50000'.\n"
+    "  * Withholding Tax (WHT): watch negation carefully! 'no exemption certificate', 'no certificate', 'without certificate', 'nahi diya', 'deduct tax' -> wht_status='DEDUCT', wht_exempt='false'. Only 'yes exempt', 'certificate provided', '0%' -> wht_status='EXEMPT', wht_exempt='true'.\n"
+    "  * Consumables / farm inputs (urea, fertilizer, seeds, pesticides, diesel, animal feed, raw materials) are INVENTORY or CONSUMABLE — NEVER FIXED_ASSET.\n"
     "- ONLY output keys present in the ALLOWABLE FIELD ENDPOINTS list.\n"
     "- If an allowable field was NOT answered or cannot be determined from the reply, DO NOT include it.\n"
     "- Output STRICT JSON matching: {\"<field_name>\": \"<extracted_value>\"}.\n"

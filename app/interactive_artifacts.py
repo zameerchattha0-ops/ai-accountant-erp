@@ -288,10 +288,20 @@ def _build_wht_toggle(draft: LivingDraft) -> Optional[InteractiveControl]:
         rate = 9.0
         category = "GENERAL_SERVICES"
 
-    # Check if WHT is already present in voucher lines
-    has_wht = any("2120" in line.account_name or "Withholding" in line.account_name for line in draft.voucher_preview)
-    wht_amt = round(gross * (rate / 100.0), 2) if has_wht else 0.0
-    net_amt = round(gross - wht_amt, 2)
+    # Check if WHT is already present in voucher lines and reuse its exact rate/amount
+    wht_line = next(
+        (line for line in draft.voucher_preview if "2120" in line.account_name or "Withholding" in line.account_name),
+        None,
+    )
+    has_wht = wht_line is not None
+    if wht_line is not None and wht_line.credit > 0 and gross > 0:
+        wht_amt = round(float(wht_line.credit), 2)
+        rate = round((wht_amt / gross) * 100.0, 2)
+        net_amt = round(gross - wht_amt, 2)
+        category = "SECTION_153"
+    else:
+        wht_amt = round(gross * (rate / 100.0), 2) if has_wht else 0.0
+        net_amt = round(gross - wht_amt, 2)
 
     toggle = ToggleConfig(
         control_id="wht_toggle",

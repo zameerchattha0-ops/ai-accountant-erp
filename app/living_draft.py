@@ -573,6 +573,60 @@ def _generate_voucher_preview(
             description=f"Salary disbursement via {channel or 'bank transfer'}",
         ))
 
+    # 5b. SUPPLIER PAYMENT (Trade Payables settlement + optional Section 153 WHT)
+    elif "supplier payment" in document_type.lower():
+        ap_label = (
+            f"2010 - {c_name} (Accounts Payable)"
+            if c_name
+            else "2010 - Accounts Payable"
+        )
+        settlement_code = (
+            "1000"
+            if channel == "cash"
+            else "1010"
+            if channel in ("bank_transfer", "cheque", "bank")
+            else None
+        )
+        lines.append(VoucherLinePreview(
+            account_name=ap_label,
+            account_code="2010",
+            debit=total_amount,
+            credit=0.0,
+            description=f"Settle payable to {c_name or 'Supplier'}",
+        ))
+        wht_status_up = str(entities.get("wht_decision") or entities.get("wht_status") or "").upper()
+        wht_exempt = entities.get("wht_exempt")
+        wht_rate_raw = entities.get("wht_rate_percent")
+        try:
+            wht_rate = float(wht_rate_raw) if wht_rate_raw is not None else 0.0
+        except (TypeError, ValueError):
+            wht_rate = 0.0
+        if (wht_status_up == "DEDUCT" or wht_exempt is False) and wht_rate > 0:
+            wht_amt = round(total_amount * (wht_rate / 100.0), 2)
+            net_amt = round(total_amount - wht_amt, 2)
+            lines.append(VoucherLinePreview(
+                account_name=f"2120 - Withholding Tax Payable u/s 153 ({wht_rate:g}%)",
+                account_code="2120",
+                debit=0.0,
+                credit=wht_amt,
+                description=f"Section 153 WHT @ {wht_rate:g}%",
+            ))
+            lines.append(VoucherLinePreview(
+                account_name=settlement_account,
+                account_code=settlement_code,
+                debit=0.0,
+                credit=net_amt,
+                description=f"Net payment via {channel or 'pending channel'}",
+            ))
+        else:
+            lines.append(VoucherLinePreview(
+                account_name=settlement_account,
+                account_code=settlement_code,
+                debit=0.0,
+                credit=total_amount,
+                description=f"Payment via {channel or 'pending channel'}",
+            ))
+
     # Default fallback
     else:
         lines.append(VoucherLinePreview(

@@ -929,10 +929,18 @@ def build_intent_progression(
         if tgt_st:
             facts.append({"label": "Target Stage", "value": str(tgt_st).upper()})
 
-    # 4. Classification / Nature (never emit expense/capex classification on pure document status updates)
+    # 4. Classification / Nature (never emit expense/capex classification on pure document status updates
+    #    or label supplier settlements / customer receipts as P&L expenses)
+    intent_low_cls = str(intent or "").lower()
     nature = ents.get("transaction_nature")
     if is_doc_status_workflow:
         pass
+    elif intent_low_cls in ("record_payment", "record_supplier_payment"):
+        facts.append({"label": "Classification", "value": "Supplier Payment (Trade Payables Settlement)"})
+    elif intent_low_cls in ("record_receipt", "record_customer_receipt"):
+        facts.append({"label": "Classification", "value": "Customer Receipt (Receivables Settlement)"})
+    elif str(nature or "").upper() in ("OWNER_DRAWING", "EQUITY_DRAWING"):
+        facts.append({"label": "Classification", "value": "Owner Drawing (Equity Withdrawal)"})
     elif isinstance(line_items, list) and len(line_items) > 1:
         has_capex = any(
             str(li.get("nature") or "").upper() in ("FIXED_ASSET", "CAPEX")
