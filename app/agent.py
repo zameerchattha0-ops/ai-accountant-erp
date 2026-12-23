@@ -16496,6 +16496,26 @@ async def execute(
 
 
 
+    except Exception as exc:
+
+        import httpx as _httpx
+
+
+
+        # A DROPPED CONNECTION is an infrastructure event, not an application
+
+        # bug (production 2026-10-14, session 7fdd9860: postgrest 2.x's
+
+        # process-wide HTTP/2 pool lost stream 17 to Supabase's gateway
+
+        # mid-request; the raw httpx.RemoteProtocolError surfaced here as the
+
+        # generic "Something went wrong").  app.database already replays READS
+
+        # once on such a fault; when one still escapes (a WRITE, or the second
+
+        # strike) the user gets the honest "nothing was recorded, resend"
+
         # story and the step is marked CONTROLLED, never "unexpected".
 
         _transport = isinstance(exc, _httpx.TransportError)
