@@ -15233,6 +15233,44 @@ async def execute(
                             requires_user_input=True,
                         )
 
+                _clean_llm_reply = _clean_user_facing_text(llm_text) or ""
+                if (
+                    "?" in _clean_llm_reply
+                    and any(
+                        p in _clean_llm_reply.lower()
+                        for p in (
+                            "please tell me",
+                            "please provide",
+                            "before i post",
+                            "before i record",
+                            "once you give me",
+                            "once you confirm",
+                            "i need the following",
+                            "i need three facts",
+                            "i need a value",
+                            "what is the fair value",
+                        )
+                    )
+                    and _count_clarification_turns(prior_qa) < MODEL_MAX_CLARIFICATION_ROUNDS
+                ):
+                    await create_clarification(
+                        session_id=session_id,
+                        question=_clean_llm_reply,
+                        required_fields=["user_input"],
+                    )
+                    await _log_step(session_id, "AWAITING_CLARIFICATION", {
+                        "source": "llm_text_asks_user_input",
+                        "intent": execution_plan.intent,
+                        "question": _clean_llm_reply[:300],
+                    })
+                    return AgentResponse(
+                        status=ExecutionStatus.AWAITING_CLARIFICATION,
+                        execution_id=session_id,
+                        question=_clean_llm_reply,
+                        required_information=["user_input"],
+                        requires_user_input=True,
+                    )
+
                 await _update_status(session_id, ExecutionStatus.COMPLETED)
 
                 # Terminal marker for an INFORMATIONAL run: nothing was recorded,

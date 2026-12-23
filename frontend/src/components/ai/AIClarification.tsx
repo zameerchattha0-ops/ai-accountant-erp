@@ -132,9 +132,7 @@ export default function AIClarification({
                 onClick={() => onAnswer(chip.value || chip.label)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-bg-surface hover:bg-ai-100 text-ai-800 border border-ai-200 hover:border-ai-300 transition-all shadow-3xs hover:shadow-2xs active:scale-95 disabled:opacity-50"
               >
-                {idx < 9 && (
-                  <span className="text-[10px] font-mono text-ai-500">{idx + 1}</span>
-                )}
+                <span className="text-[10px] font-mono text-ai-500">{idx + 1}</span>
                 <span>{chip.label}</span>
                 <ArrowRight className="w-3 h-3 text-ai-500" />
               </button>

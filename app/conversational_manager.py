@@ -249,7 +249,41 @@ def author_single_focused_question(
     # 4. PAYMENT CHANNEL & SETTLEMENT (with Section 73 statutory defaults)
     # -----------------------------------------------------------------------
     if field_to_ask in ("payment_channel", "payment_method", "payment_type", "settlement_position"):
-        if amt and amt > 50000.0:
+        _ctx_low = " ".join(
+            str(x or "")
+            for x in (
+                intent,
+                item_desc,
+                ents.get("description"),
+                ents.get("raw_text"),
+                ents.get("account_name"),
+            )
+        ).lower()
+        _is_receipt = any(
+            k in _ctx_low
+            for k in (
+                "record_receipt",
+                "customer advance",
+                "client paid",
+                "customer paid",
+                "deferred revenue",
+                "contract liability",
+                "unearned revenue",
+                "upfront",
+            )
+        )
+        if _is_receipt:
+            amt_str = f" of Rs. {amt:,.0f}" if amt else ""
+            q_text = f"How did the client send the payment{amt_str}?"
+            chips = [
+                "Bank Transfer / Online",
+                "Cheque",
+                "Card / Mobile Wallet",
+                "Cash in Hand",
+                "Partial / Split",
+            ]
+            default_val = "bank_transfer"
+        elif amt and amt > 50000.0:
             q_text = (
                 f"How was **Rs. {amt:,.0f}** paid for **{item_desc}**? "
                 "Amounts over PKR 50,000 should use banking channels under Section 73 for tax deductibility."

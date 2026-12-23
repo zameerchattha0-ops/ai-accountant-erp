@@ -3733,6 +3733,8 @@ _FIELD_QUESTION = {
     "depreciation_method": QUESTION_BANK["depreciation_method"].question,
 
     "salvage_value": QUESTION_BANK["salvage_value"].question,
+    "recoverable_amount": QUESTION_BANK["recoverable_amount"].question,
+    "new_fair_value": QUESTION_BANK["new_fair_value"].question,
 
     # Master data / Setup and Operational field questions
 
@@ -4497,6 +4499,18 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
     if intent == "register_fixed_asset" and not entities.get("payment_method"):
 
         missing.append("payment_type")
+
+    if intent == "impair_fixed_asset" and not (
+        entities.get("recoverable_amount") is not None
+        or entities.get("amount") is not None
+    ):
+        missing.append("recoverable_amount")
+
+    if intent == "revalue_fixed_asset" and not (
+        entities.get("new_fair_value") is not None
+        or entities.get("amount") is not None
+    ):
+        missing.append("new_fair_value")
 
     if intent in ("create_compound_journal", "split_transaction", "compound_journal"):
         _nat_comp = str(entities.get("transaction_nature") or "").upper()

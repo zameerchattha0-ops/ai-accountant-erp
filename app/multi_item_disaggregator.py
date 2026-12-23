@@ -1087,7 +1087,7 @@ async def disaggregate_conversational_items(
             "   - ifrs_standard: IAS 16 | IAS 2 | IAS 1 | IFRS 15\n"
             "3. Identify payment method: CASH | BANK_TRANSFER | CREDIT | UNKNOWN\n"
             "4. Identify bank name if specified (e.g. Meezan Bank, HBL)\n"
-            "5. Calculate total amount (sum of all items or stated total).\n\n"
+            "5. Calculate total amount (sum of all items or stated total). NEVER invent or guess per-line amounts when the user gives only ONE combined total (e.g. 'paid 120000 for painting and cleaning'); keep it as ONE combined line item for the full stated total unless separate prices are explicitly stated.\n\n"
             "Reply with STRICT JSON ONLY matching:\n"
             "{\n"
             '  "is_composite": true,\n'

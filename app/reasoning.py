@@ -1345,6 +1345,7 @@ DATE_REQUIRED_INTENTS = {
     "record_expense_payment", "record_bank_transfer",
     "register_fixed_asset", "create_quotation",
     "dispose_fixed_asset", "record_asset_depreciation",
+    "impair_fixed_asset", "revalue_fixed_asset",
     # Payroll: the date decides the period AND which allowance components are
     # in force (never silently defaulted to today).
     "run_payroll",

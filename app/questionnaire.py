@@ -296,6 +296,30 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
         answer_hint="A number, e.g. 50000, or 0",
         why="Depreciation stops at the salvage value.",
     ),
+    "recoverable_amount": QuestionSpec(
+        field="recoverable_amount", kind=KIND_MONEY,
+        question=(
+            "What is the asset's current recoverable value in PKR (the higher of resale value less selling costs or expected future value in use)?"
+        ),
+        answer_hint="A number in PKR, e.g. 700000",
+        why="Determines the IAS 36 impairment loss.",
+    ),
+    "new_fair_value": QuestionSpec(
+        field="new_fair_value", kind=KIND_MONEY,
+        question="What is the asset's new appraised fair value in PKR from the valuation?",
+        answer_hint="A number in PKR, e.g. 1500000",
+        why="Determines the IAS 16 revaluation adjustment.",
+    ),
+    "capitalization_decision": QuestionSpec(
+        field="capitalization_decision", kind=KIND_CHOICE,
+        question="Should this cost be expensed now or capitalized as a Fixed Asset?",
+        options=(
+            ("EXPENSE", "Expense Now (routine upkeep / repairs)"),
+            ("CAPITALIZE", "Capitalize as Fixed Asset (extends life or capacity)"),
+        ),
+        answer_hint="Expense Now or Capitalize as Fixed Asset",
+        why="Determines P&L expense vs Balance Sheet asset.",
+    ),
     # --- Projects --------------------------------------------------------
     "project_name": QuestionSpec(
         field="project_name", kind=KIND_TEXT,
@@ -531,7 +555,11 @@ class Questionnaire:
         if not cleaned:
             return None
         if len(cleaned) == 1:
-            return self._format_line(cleaned[0])
+            single = self._format_line(cleaned[0])
+            intro = strip_em_dashes(self.intro or "").strip()
+            if intro and intro != QUESTIONNAIRE_INTRO and intro.lower() not in single.lower():
+                return f"{intro}\n{single}"
+            return single
         lines = [strip_em_dashes(self.intro or QUESTIONNAIRE_INTRO)]
         for i, q in enumerate(cleaned, start=1):
             lines.append(f"{i}. {self._format_line(q)}")
@@ -1028,6 +1056,8 @@ AUTHORED_FIELDS: frozenset = frozenset(
         "disposal_type",
         "proceeds_amount",
         "depreciation_amount",
+        "recoverable_amount",
+        "new_fair_value",
         "period",
         "note",
         "wht_certificate",
@@ -1205,6 +1235,8 @@ _FIELD_GLOSS: Dict[str, str] = {
     "useful_life_years": "how many years the asset will be used",
     "depreciation_method": "straight line or reducing balance",
     "salvage_value": "the residual value at the end of the asset's life",
+    "recoverable_amount": "current recoverable value in PKR (higher of resale value less selling costs or value in use)",
+    "new_fair_value": "new appraised fair value in PKR under IAS 16",
     "account_name": "which ledger account to post to",
     "disposal_type": "sold, scrapped, or written off",
     "proceeds_amount": "the money received on a disposal",

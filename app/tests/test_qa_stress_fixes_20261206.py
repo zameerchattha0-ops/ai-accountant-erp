@@ -1706,3 +1706,61 @@ class TestStressWaveP0P1Fixes:
         assert "\u2014" not in resp.accounting_impact[0].account
         assert "\u2013" not in resp.accounting_impact[0].description
         assert "\u2014" not in resp.data["living_draft"]["interactive_artifact"]["title"]
+
+    def test_s7_impairment_and_s6_revaluation_require_amount_date_and_hide_slider(self):
+        from app.interactive_artifacts import build_interactive_artifact
+        from app.living_draft import build_living_draft
+        from app.planner import plan
+
+        p_imp = plan("our tractor was damaged in flooding and is worth much less now")
+        assert p_imp.intent == "impair_fixed_asset"
+        assert "recoverable_amount" in p_imp.missing_fields
+        assert "transaction_date" in p_imp.missing_fields
+
+        p_rev = plan("our tractor was valued higher by a surveyor")
+        assert p_rev.intent == "revalue_fixed_asset"
+        assert "new_fair_value" in p_rev.missing_fields
+        assert "transaction_date" in p_rev.missing_fields
+
+        draft = build_living_draft(
+            intent="impair_fixed_asset",
+            nature="FIXED_ASSET",
+            entities={"asset_name": "tractor", "amount": 250000.0},
+        )
+        assert draft.document_type == "IAS 36 Asset Impairment Voucher"
+        assert draft.depreciation_schedule is None
+        assert len(draft.voucher_preview) == 2
+        assert "Impairment Loss" in draft.voucher_preview[0].account_name
+        assert "Accumulated Impairment" in draft.voucher_preview[1].account_name
+        assert any("IAS 36" in n for n in draft.compliance_notes)
+        assert all("Long-term economic benefits" not in n for n in draft.compliance_notes)
+        assert all("Payment settlement method" not in p for p in draft.pending_requirements)
+        assert all("Intended useful life" not in p for p in draft.pending_requirements)
+        art = build_interactive_artifact(draft)
+        assert not any(c.control_type == "depreciation_slider" for c in art.controls)
+        assert not any(c.control_type == "wht_toggle" for c in art.controls)
+
+    def test_s9_receipt_chips_and_s2_single_question_intro_and_s1_capitalize_label(self):
+        from app.conversational_manager import author_single_focused_question
+        import app.questionnaire as qmod
+
+        q_rcpt = author_single_focused_question(
+            field_to_ask="payment_type",
+            intent="record_receipt",
+            entities={"amount": 300000.0, "description": "customer advance deferred revenue"},
+        )
+        assert "On Credit (Pay Later)" not in q_rcpt.chips
+        assert all("73" not in c and "Tax Risk" not in c for c in q_rcpt.chips)
+
+        q_single = qmod.Questionnaire(
+            intent="record_expense",
+            intro="This is routine repainting and cleaning (Section 73 bank channel recommended above PKR 50,000).",
+            questions=[qmod.QUESTION_BANK["transaction_date"]],
+        )
+        rendered = q_single.render_text()
+        assert rendered is not None
+        assert "routine repainting" in rendered
+        assert "Section 73" in rendered
+
+        cap_opts = dict(qmod.QUESTION_BANK["capitalization_decision"].options)
+        assert cap_opts["CAPITALIZE"] == "Capitalize as Fixed Asset (extends life or capacity)"

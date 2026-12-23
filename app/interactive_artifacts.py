@@ -221,7 +221,10 @@ def _build_account_pills(draft: LivingDraft) -> InteractiveControl:
 
 
 def _build_depreciation_slider(draft: LivingDraft) -> Optional[InteractiveControl]:
-    """Construct reactive useful life slider (3 to 10 years) for fixed assets."""
+    """Construct reactive useful life slider (3 to 10 years) for fixed asset acquisitions."""
+    doc_low = (draft.document_type or "").lower()
+    if "impairment" in doc_low or "revaluation" in doc_low:
+        return None
     is_asset = "Asset" in draft.document_type or draft.depreciation_schedule is not None
     if not is_asset:
         return None

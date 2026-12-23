@@ -482,6 +482,43 @@ def _generate_voucher_preview(
         ))
         return lines
 
+    # -0.75. NON-CASH ASSET IMPAIRMENT (IAS 36) / REVALUATION (IAS 16)
+    if "impairment voucher" in document_type.lower():
+        if total_amount > 0:
+            lines.append(VoucherLinePreview(
+                account_name="6820 - Impairment Loss on Assets (OCI first if revalued)",
+                account_code="6820",
+                debit=total_amount,
+                credit=0.0,
+                description=f"IAS 36 impairment: {item_desc}",
+            ))
+            lines.append(VoucherLinePreview(
+                account_name="1590 - Accumulated Impairment - PPE",
+                account_code="1590",
+                debit=0.0,
+                credit=total_amount,
+                description=f"Reduce carrying value: {item_desc}",
+            ))
+        return lines
+
+    if "revaluation voucher" in document_type.lower():
+        if total_amount > 0:
+            lines.append(VoucherLinePreview(
+                account_name="1500 - Property, Plant & Equipment",
+                account_code="1500",
+                debit=total_amount,
+                credit=0.0,
+                description=f"IAS 16 revaluation adjustment: {item_desc}",
+            ))
+            lines.append(VoucherLinePreview(
+                account_name="3300 - Revaluation Surplus (OCI)",
+                account_code="3300",
+                debit=0.0,
+                credit=total_amount,
+                description=f"Revaluation surplus (Equity / OCI): {item_desc}",
+            ))
+        return lines
+
     # -0.5. CUSTOMER ADVANCE / CONTRACT LIABILITY RECEIPT (IFRS 15)
     # Cash/Bank MUST be DEBITED (money in) and Contract Liability CREDITED.
     if "contract liability" in document_type.lower() or "customer advance receipt" in document_type.lower():
@@ -814,11 +851,25 @@ def _generate_compliance_notes(
     bank_name: Optional[str],
     counterparty: Optional[LivingDraftCounterparty],
     entities: Dict[str, Any],
+    document_type: str = "",
 ) -> List[Dict[str, str]]:
     """Synthesize Pakistan statutory & IFRS compliance notes for the voucher card."""
     notes: List[str] = []
     nature_up = (nature or "").upper()
+    doc_low = (document_type or "").lower()
     amt = total_amount or 0.0
+
+    # -1. Non-cash asset impairment (IAS 36) / revaluation (IAS 16)
+    if "impairment voucher" in doc_low:
+        notes.append(
+            "ℹ️ IAS 36 Impairment: Non-cash remeasurement reducing carrying amount to recoverable value (higher of FVLCD and VIU). Consumes any existing OCI revaluation surplus first, excess to P&L."
+        )
+        return notes
+    if "revaluation voucher" in doc_low:
+        notes.append(
+            "ℹ️ IAS 16 Revaluation: Non-cash adjustment to appraised fair value. Upward surplus goes to Equity (Revaluation Surplus / OCI), not operating revenue."
+        )
+        return notes
 
     # 0. Equity withdrawal (Owner's Drawing) - not a business expense or supplier payment
     if nature_up in ("OWNER_DRAWING", "EQUITY_DRAWING"):
@@ -916,10 +967,13 @@ def build_living_draft(
         k in (intent or "").lower()
         for k in ("purchase_order", "sales_order", "quotation", "update_purchase_order_status")
     )
+    _is_non_cash_remeasure = any(
+        k in document_type.lower() for k in ("impairment voucher", "revaluation voucher")
+    )
 
     depreciation_schedule = (
         None
-        if _is_non_posting_order
+        if (_is_non_posting_order or _is_non_cash_remeasure)
         else _build_depreciation_schedule(
             nature=resolved_nature,
             total_amount=total_amount,
@@ -934,6 +988,7 @@ def build_living_draft(
         bank_name=bank_name,
         counterparty=counterparty,
         entities=ents,
+        document_type=document_type,
     )
 
     cleaned_missing = [str(f).strip() for f in missing_fields if str(f).strip()]
@@ -1031,7 +1086,7 @@ def build_living_draft(
 
     # 3. Pending requirements
     pending_requirements: List[str] = []
-    if not channel and not _is_non_posting_order:
+    if not channel and not _is_non_posting_order and not _is_non_cash_remeasure:
         credit_head = (
             "Accounts Receivable"
             if any(w in (intent or "").lower() for w in ("sale", "invoice", "receipt", "quotation"))
@@ -1039,11 +1094,13 @@ def build_living_draft(
         )
         pending_requirements.append(f"Payment settlement method (Cash, Bank Transfer, or On Credit / {credit_head})")
     if not counterparty or not counterparty.name:
-        if "sale" in (intent or "").lower() or "invoice" in (intent or "").lower():
+        if _is_non_cash_remeasure:
+            pass
+        elif "sale" in (intent or "").lower() or "invoice" in (intent or "").lower():
             pending_requirements.append("Customer / Client identity")
         elif ("expense" not in (intent or "").lower() and "compound" not in (intent or "").lower() and "split" not in (intent or "").lower() and not bool(ents.get("line_items"))) or channel == "credit":
             pending_requirements.append("Vendor / Supplier identity")
-    if not _is_non_posting_order and resolved_nature == "FIXED_ASSET" and not ents.get("useful_life_years") and not ents.get("useful_life"):
+    if not _is_non_posting_order and not _is_non_cash_remeasure and resolved_nature == "FIXED_ASSET" and not ents.get("useful_life_years") and not ents.get("useful_life"):
         pending_requirements.append("Intended useful life (years) for depreciation (norms: IT 3 yrs, vehicles/furniture 5 yrs, machinery 10 yrs)")
 
     for field_name in cleaned_missing:

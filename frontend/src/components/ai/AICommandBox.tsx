@@ -678,11 +678,9 @@ export default function AICommandBox() {
                           onClick={() => handleClarify(chip.value || chip.label)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-bg-surface hover:bg-ai-50 text-ai-700 border border-border-default hover:border-ai-300 transition-colors disabled:opacity-50"
                         >
-                          {cIdx < 9 && (
-                            <span className="text-[10px] font-mono text-text-muted">
-                              {cIdx + 1}
-                            </span>
-                          )}
+                          <span className="text-[10px] font-mono text-text-muted">
+                            {cIdx + 1}
+                          </span>
                           <span>{chip.label}</span>
                           <ArrowRight className="w-3 h-3 opacity-70" />
                         </button>
