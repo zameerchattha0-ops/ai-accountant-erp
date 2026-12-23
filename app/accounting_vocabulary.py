@@ -189,6 +189,7 @@ CANONICAL_INTENTS: FrozenSet[str] = frozenset(
         "create_employee", "list_employees",
         "create_recurring_template", "get_recurring_templates",
         "register_fixed_asset", "dispose_fixed_asset", "record_asset_depreciation",
+        "impair_fixed_asset", "revalue_fixed_asset",
         "run_payroll",
         # Loans — LLM-delegated routes (planner._SEMANTIC_INTENTS whitelist +
         # tool_selector/_tools_for_intent wiring); the keyword ladder carries

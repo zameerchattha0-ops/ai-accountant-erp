@@ -272,10 +272,59 @@ def _extract_line_items(entities: Dict[str, Any], default_amount: Optional[float
     return items
 
 
-def _determine_document_type(intent: str, nature: Optional[str], channel: Optional[str]) -> str:
+def _is_client_advance_receipt(
+    intent: str,
+    nature: Optional[str],
+    entities: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """True when money is received upfront from a client/customer (IFRS 15 Contract Liability)."""
+    intent_low = (intent or "").lower()
+    ents = entities or {}
+    text = " ".join(
+        str(x or "")
+        for x in (
+            intent,
+            nature,
+            ents.get("description"),
+            ents.get("item_description"),
+            ents.get("account_name"),
+            ents.get("raw_text"),
+            ents.get("notes"),
+        )
+    ).lower()
+    raw_lines = ents.get("line_items") or []
+    if isinstance(raw_lines, list):
+        text += " " + " ".join(
+            f"{li.get('description', '')} {li.get('account_name', '')} {li.get('category', '')}"
+            for li in raw_lines
+            if isinstance(li, dict)
+        ).lower()
+    has_deferred = any(
+        k in text
+        for k in ("deferred revenue", "contract liability", "unearned revenue", "customer advance", "advance from customer", "client paid")
+    )
+    has_upfront_receipt = any(
+        k in text for k in ("upfront", "advance deposit", "retainer received", "before we start")
+    ) and any(k in text for k in ("client", "customer", "buyer", "received", "paid"))
+    if any(w in intent_low for w in ("purchase", "bill", "vendor", "supplier_payment", "expense")):
+        return has_deferred and ("client" in text or "customer" in text)
+    return has_deferred or has_upfront_receipt
+
+
+def _determine_document_type(
+    intent: str,
+    nature: Optional[str],
+    channel: Optional[str],
+    entities: Optional[Dict[str, Any]] = None,
+) -> str:
     """Determine the standard accounting document voucher title."""
     intent_low = (intent or "").lower()
     nature_up = (nature or "").upper()
+
+    if "impair" in intent_low:
+        return "IAS 36 Asset Impairment Voucher"
+    if "revalu" in intent_low:
+        return "IAS 16 Asset Revaluation Voucher"
 
     if nature_up in ("OWNER_DRAWING", "EQUITY_DRAWING"):
         if channel == "cash":
@@ -283,6 +332,13 @@ def _determine_document_type(intent: str, nature: Optional[str], channel: Option
         elif channel in ("bank_transfer", "bank", "cheque"):
             return "Bank Payment Voucher (Owner's Drawing)"
         return "Owner's Drawing Voucher"
+
+    if _is_client_advance_receipt(intent, nature, entities):
+        if channel == "cash":
+            return "Cash Receipt Voucher (Contract Liability / Advance)"
+        elif channel in ("bank_transfer", "bank", "cheque"):
+            return "Bank Receipt Voucher (Contract Liability / Advance)"
+        return "Customer Advance Receipt (Contract Liability)"
 
     if "compound" in intent_low or "split" in intent_low or nature_up == "COMPOUND":
         if channel == "cash":
@@ -423,6 +479,32 @@ def _generate_voucher_preview(
             debit=0.0,
             credit=total_amount,
             description=f"Withdrawal via {channel or 'pending channel'}",
+        ))
+        return lines
+
+    # -0.5. CUSTOMER ADVANCE / CONTRACT LIABILITY RECEIPT (IFRS 15)
+    # Cash/Bank MUST be DEBITED (money in) and Contract Liability CREDITED.
+    if "contract liability" in document_type.lower() or "customer advance receipt" in document_type.lower():
+        settlement_code = (
+            "1000"
+            if channel == "cash"
+            else "1010"
+            if channel in ("bank_transfer", "cheque", "bank")
+            else None
+        )
+        lines.append(VoucherLinePreview(
+            account_name=settlement_account,
+            account_code=settlement_code,
+            debit=total_amount,
+            credit=0.0,
+            description=f"Upfront receipt via {channel or 'pending channel'}",
+        ))
+        lines.append(VoucherLinePreview(
+            account_name="2210 - Contract Liabilities (Deferred Revenue)",
+            account_code="2210",
+            debit=0.0,
+            credit=total_amount,
+            description=f"Deferred revenue (IFRS 15): {item_desc}",
         ))
         return lines
 
@@ -738,10 +820,17 @@ def _generate_compliance_notes(
     nature_up = (nature or "").upper()
     amt = total_amount or 0.0
 
-    # 0. Equity withdrawal (Owner's Drawing) — not a business expense or supplier payment
+    # 0. Equity withdrawal (Owner's Drawing) - not a business expense or supplier payment
     if nature_up in ("OWNER_DRAWING", "EQUITY_DRAWING"):
         notes.append(
-            "ℹ️ Equity Withdrawal (Owner Drawing): Reduces Owner Capital directly — not a P&L expense, so Section 73 / 21(l) expense disallowance and Section 153 WHT do not apply."
+            "ℹ️ Equity Withdrawal (Owner Drawing): Reduces Owner Capital directly - not a P&L expense, so Section 73 / 21(l) expense disallowance and Section 153 WHT do not apply."
+        )
+        return notes
+
+    # 0b. Customer advance receipt (IFRS 15 Contract Liability) - money IN, not an expense!
+    if _is_client_advance_receipt("", nature, entities):
+        notes.append(
+            "ℹ️ IFRS 15 Contract Liability: Cash received before delivery is Deferred Revenue (not immediate income). Section 73 expense disallowance and supplier WHT do not apply to customer receipts."
         )
         return notes
 
@@ -807,10 +896,10 @@ def build_living_draft(
 
     counterparty = _extract_counterparty(intent, ents)
     line_items = _extract_line_items(ents, default_amount=total_amount)
-    if len(line_items) > 1 and resolved_nature.upper() not in ("COMPOUND",):
-        document_type = _determine_document_type("create_compound_journal", "COMPOUND", channel)
+    if len(line_items) > 1 and resolved_nature.upper() not in ("COMPOUND",) and not _is_client_advance_receipt(intent, resolved_nature, ents):
+        document_type = _determine_document_type("create_compound_journal", "COMPOUND", channel, ents)
     else:
-        document_type = _determine_document_type(intent, resolved_nature, channel)
+        document_type = _determine_document_type(intent, resolved_nature, channel, ents)
 
     voucher_preview = _generate_voucher_preview(
         document_type=document_type,
@@ -955,7 +1044,7 @@ def build_living_draft(
         elif ("expense" not in (intent or "").lower() and "compound" not in (intent or "").lower() and "split" not in (intent or "").lower() and not bool(ents.get("line_items"))) or channel == "credit":
             pending_requirements.append("Vendor / Supplier identity")
     if not _is_non_posting_order and resolved_nature == "FIXED_ASSET" and not ents.get("useful_life_years") and not ents.get("useful_life"):
-        pending_requirements.append("Intended useful life (years) for straight-line depreciation (standard IT is 3 years)")
+        pending_requirements.append("Intended useful life (years) for depreciation (norms: IT 3 yrs, vehicles/furniture 5 yrs, machinery 10 yrs)")
 
     for field_name in cleaned_missing:
         clean_field = field_name.replace("_", " ").title()

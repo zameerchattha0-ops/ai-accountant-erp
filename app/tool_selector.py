@@ -106,6 +106,12 @@ _INTENT_TOOLS: dict[str, set[str]] = {
     "record_asset_depreciation": {
         "record_asset_depreciation", "prepare_journal", "post_journal",
     },
+    "impair_fixed_asset": {
+        "impair_fixed_asset", "ensure_ifrs_accounts", "prepare_journal", "post_journal",
+    },
+    "revalue_fixed_asset": {
+        "revalue_fixed_asset", "ensure_ifrs_accounts", "prepare_journal", "post_journal",
+    },
     # Payroll: a run posts ONE journal for the whole roster; a single payment
     # settles one employee's accrual.  Both live under this intent so a plan
     # that names either tool reconciles here and inherits the confirmation

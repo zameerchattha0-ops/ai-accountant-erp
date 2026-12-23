@@ -375,7 +375,7 @@ class TestFixedAssetFixes:
         assert "useful_life_years" not in (disp_plan.missing_fields or [])
 
         imp_plan = plan("Record impairment loss of 40,000 on the CNC Milling Machine today due to physical damage")
-        assert imp_plan.intent == "record_asset_depreciation"
+        assert imp_plan.intent == "impair_fixed_asset"
         assert imp_plan.extracted_entities.get("asset_name") == "CNC Milling Machine"
         assert "useful_life_years" not in (imp_plan.missing_fields or [])
 
@@ -1634,3 +1634,75 @@ class TestDec22AndNonAccountantFixes:
         assert "Bank Transfer / Online" in rendered
         assert "Straight Line (equal each year, most common)" in rendered
         assert "Reducing Balance (higher early, tax norm)" in rendered
+
+
+class TestStressWaveP0P1Fixes:
+    def test_s9_client_advance_receipt_debits_cash_credits_contract_liability(self):
+        from app.living_draft import build_living_draft
+        from app.interactive_artifacts import build_interactive_artifact
+
+        draft = build_living_draft(
+            intent="create_compound_journal",
+            entities={
+                "amount": 300000.0,
+                "payment_method": "CASH",
+                "description": "client paid upfront for project plus 2 years extra support",
+                "line_items": [
+                    {"description": "Software project upfront advance", "amount": 300000.0, "account_code": "2300", "account_name": "Deferred Revenue (Contract Liability)"},
+                    {"description": "2 years extra support", "amount": 0.0, "account_code": "2300", "account_name": "Deferred Revenue (Contract Liability)"},
+                ],
+            },
+        )
+        assert "Contract Liability" in draft.document_type
+        assert draft.voucher_preview[0].debit == 300000.0
+        assert "Cash" in draft.voucher_preview[0].account_name
+        assert draft.voucher_preview[1].credit == 300000.0
+        assert "Contract Liabilities" in draft.voucher_preview[1].account_name
+        assert all("exceeds the statutory business limit" not in n for n in draft.compliance_notes)
+        assert any("IFRS 15" in n for n in draft.compliance_notes)
+        art = build_interactive_artifact(draft)
+        assert "\u2014" not in art.title
+        assert not any(c.control_type == "wht_toggle" for c in art.controls)
+
+    def test_s7_impairment_and_s6_revaluation_route_to_own_intents(self):
+        from app.planner import plan
+
+        p_imp = plan("our tractor was damaged in flooding and is worth much less now")
+        assert p_imp.intent == "impair_fixed_asset"
+
+        p_rev = plan("our tractor or farm land was valued higher today by a surveyor")
+        assert p_rev.intent == "revalue_fixed_asset"
+
+    def test_non_it_tractor_overhaul_does_not_trigger_it_services_wht(self):
+        from app.living_draft import build_living_draft
+        from app.interactive_artifacts import build_interactive_artifact
+
+        draft = build_living_draft(
+            intent="register_fixed_asset",
+            nature="FIXED_ASSET",
+            entities={
+                "amount": 28000.0,
+                "payment_method": "CASH",
+                "item_description": "tractor engine overhaul with profit benefit limit",
+            },
+        )
+        art = build_interactive_artifact(draft)
+        wht = next((c for c in art.controls if c.control_type == "wht_toggle"), None)
+        assert wht is not None and wht.toggle is not None
+        assert wht.toggle.applicable_category != "IT_SERVICES"
+        assert "\u2014" not in art.title
+        assert all("standard IT is 3 years" not in p for p in draft.pending_requirements)
+
+    def test_agent_response_strips_em_dashes_in_data_and_affected_entities(self):
+        from app.models.schemas import AgentResponse, AffectedEntity, AccountingImpactLine, ExecutionStatus
+
+        resp = AgentResponse(
+            status=ExecutionStatus.COMPLETED,
+            affected_entities=[AffectedEntity(type="cash_purchase", action="created", name="Cash purchase \u2014 bags")],
+            accounting_impact=[AccountingImpactLine(account="Cash \u2014 hand", description="Payment \u2013 bags", debit=0, credit=2500)],
+            data={"living_draft": {"interactive_artifact": {"title": "Interactive Voucher \u2014 Purchase Voucher"}}},
+        )
+        assert "\u2014" not in resp.affected_entities[0].name
+        assert "\u2014" not in resp.accounting_impact[0].account
+        assert "\u2013" not in resp.accounting_impact[0].description
+        assert "\u2014" not in resp.data["living_draft"]["interactive_artifact"]["title"]

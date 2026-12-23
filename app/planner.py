@@ -180,7 +180,7 @@ _CONFIRMATION_INTENTS = frozenset({
 
     "register_fixed_asset", "dispose_fixed_asset",
 
-    "record_asset_depreciation",
+    "record_asset_depreciation", "impair_fixed_asset", "revalue_fixed_asset",
 
     # Payroll moves real money (or books the salary liability) and is
 
@@ -584,7 +584,11 @@ _INTENT_PATTERNS: List[tuple[str, list[str]]] = [
 
     ("dispose_fixed_asset", [r"dispos.*asset", r"sell.*(?:asset|machinery|vehicle|equipment|furniture)", r"sold.*(?:asset|machinery|vehicle|equipment|furniture)", r"write.?off.*asset", r"scrap.*asset"]),
 
-    ("record_asset_depreciation", [r"depreciat", r"\bimpair(?:ment|ed)?\b"]),
+    ("impair_fixed_asset", [r"\bimpair(?:ment|ed)?\b", r"(?:flood|fire|storm)\s+damag.*(?:asset|tractor|machine|van|vehicle|building)", r"damaged.*worth.*(?:much\s+)?less"]),
+
+    ("revalue_fixed_asset", [r"\brevalu(?:e|ed|ation)\b", r"valued\s+(?:higher|lower).*surveyor", r"surveyor.*valu"]),
+
+    ("record_asset_depreciation", [r"depreciat"]),
 
     ("update_document_status", [
 
@@ -815,7 +819,7 @@ _SEMANTIC_INTENTS = frozenset({
     "financial_advisory", "financial_analysis", "health_check",
     "cash_flow_analysis", "expense_analysis", "tax_advisory",
 
-    "register_fixed_asset", "dispose_fixed_asset", "record_asset_depreciation",
+    "register_fixed_asset", "dispose_fixed_asset", "record_asset_depreciation", "impair_fixed_asset", "revalue_fixed_asset",
 
     "record_adjustment", "record_correction", "reverse_journal",
 
@@ -2099,7 +2103,7 @@ def plan(
 
     if intent in (
         "register_fixed_asset", "dispose_fixed_asset",
-        "record_asset_depreciation",
+        "record_asset_depreciation", "impair_fixed_asset", "revalue_fixed_asset",
     ) and not entities.get("asset_name"):
         if entities.get("item_description") and intent == "register_fixed_asset":
             entities["asset_name"] = str(entities["item_description"]).strip()
@@ -4480,7 +4484,7 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
 
         "register_fixed_asset", "dispose_fixed_asset",
 
-        "record_asset_depreciation",
+        "record_asset_depreciation", "impair_fixed_asset", "revalue_fixed_asset",
 
     ) and not (
 
@@ -8613,6 +8617,10 @@ def _tools_for_intent(intent: str) -> List[str]:
 
         "record_asset_depreciation": ["search_fixed_asset", "search_account", "record_asset_depreciation"],
 
+        "impair_fixed_asset": ["search_fixed_asset", "ensure_ifrs_accounts", "impair_fixed_asset"],
+
+        "revalue_fixed_asset": ["search_fixed_asset", "ensure_ifrs_accounts", "revalue_fixed_asset"],
+
         "run_payroll": ["search_employee", "get_employee", "list_bank_accounts", "search_account", "run_payroll", "pay_employee_salary"],
 
         "update_document_status": [
@@ -8755,6 +8763,10 @@ def _context_for_intent(intent: str) -> List[str]:
 
         "record_asset_depreciation": ["chart_of_accounts", "accounting_periods"],
 
+        "impair_fixed_asset": ["chart_of_accounts", "accounting_periods"],
+
+        "revalue_fixed_asset": ["chart_of_accounts", "accounting_periods"],
+
         "run_payroll": ["employee_master", "chart_of_accounts", "bank_accounts", "accounting_periods"],
 
         "create_product": ["chart_of_accounts"],
@@ -8849,6 +8861,10 @@ def _outcome(intent: str, entities: Optional[Dict[str, Any]] = None) -> str:
         "dispose_fixed_asset": "Fixed asset disposed of with gain/loss journal entry",
 
         "record_asset_depreciation": "Asset depreciation recorded with journal entry",
+
+        "impair_fixed_asset": "Asset impairment loss recorded under IAS 36 with journal entry",
+
+        "revalue_fixed_asset": "Asset revaluation recorded under IAS 16 with journal entry",
 
         "run_payroll": "Payroll run recorded with journal entry",
 

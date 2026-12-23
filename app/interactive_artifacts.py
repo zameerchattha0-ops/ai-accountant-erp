@@ -18,6 +18,7 @@ Supports Frontier Recommendation 1:
 from __future__ import annotations
 
 import copy
+import re
 import uuid
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union
 from pydantic import BaseModel, Field, model_validator
@@ -266,13 +267,16 @@ def _build_depreciation_slider(draft: LivingDraft) -> Optional[InteractiveContro
 def _build_wht_toggle(draft: LivingDraft) -> Optional[InteractiveControl]:
     """Construct Section 153 Withholding Tax toggle switch (omitted for equity drawings)."""
     doc_low = (draft.document_type or "").lower()
-    if "owner's drawing" in doc_low or "owner drawing" in doc_low or "equity withdrawal" in doc_low:
+    if any(
+        k in doc_low
+        for k in ("owner's drawing", "owner drawing", "equity withdrawal", "contract liability", "customer advance receipt", "impairment voucher", "revaluation voucher")
+    ):
         return None
     if any("section 153 wht do not apply" in (n or "").lower() for n in (draft.compliance_notes or [])):
         return None
     gross = draft.total_amount or 0.0
 
-    # Determine default rate by item/nature
+    # Determine default rate by item/nature (word-boundary regex so "it " never matches "profit"/"deposit"!)
     rate = 5.0  # default goods
     category = "GOODS"
     desc_low = " ".join(
@@ -281,10 +285,10 @@ def _build_wht_toggle(draft: LivingDraft) -> Optional[InteractiveControl]:
         + [note for note in draft.compliance_notes]
     ).lower()
 
-    if any(k in desc_low for k in ("it ", "software", "license", "cloud", "developer", "tech")):
+    if re.search(r"\b(it\s+services?|software|licen[cs]e|cloud|developer|saas|hosting)\b", desc_low):
         rate = 4.0
         category = "IT_SERVICES"
-    elif any(k in desc_low for k in ("service", "consulting", "audit", "legal", "maintenance")):
+    elif re.search(r"\b(services?|consulting|audit|legal|maintenance)\b", desc_low):
         rate = 9.0
         category = "GENERAL_SERVICES"
 
@@ -394,7 +398,7 @@ def build_interactive_artifact(draft: LivingDraft) -> ArtifactPayload:
     }
 
     return ArtifactPayload(
-        title=f"Interactive Voucher — {draft.document_type}",
+        title=f"Interactive Voucher - {draft.document_type}",
         controls=controls,
         recalculation_summary=summary,
     )

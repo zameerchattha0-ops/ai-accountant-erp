@@ -373,6 +373,27 @@ class AgentResponse(BaseModel):
             self.next_best_actions = strip_em_dashes(self.next_best_actions)
         if self.vendor_insights is not None:
             self.vendor_insights = strip_em_dashes(self.vendor_insights)
+        if self.affected_entities is not None:
+            self.affected_entities = [
+                AffectedEntity(**{**e.model_dump(), "name": strip_em_dashes(e.name)})
+                if e.name is not None else e
+                for e in self.affected_entities
+            ]
+        if self.accounting_impact is not None:
+            self.accounting_impact = [
+                AccountingImpactLine(**{
+                    **ln.model_dump(),
+                    "account": strip_em_dashes(ln.account),
+                    "description": strip_em_dashes(ln.description),
+                })
+                for ln in self.accounting_impact
+            ]
+        if isinstance(self.data, dict):
+            cleaned_data = dict(self.data)
+            for _dk in ("living_draft", "interactive_artifacts", "affected_entities", "accounting_impact"):
+                if _dk in cleaned_data and cleaned_data[_dk] is not None:
+                    cleaned_data[_dk] = strip_em_dashes(cleaned_data[_dk])
+            self.data = cleaned_data
         return self
 
 
