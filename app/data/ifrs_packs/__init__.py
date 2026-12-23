@@ -11,13 +11,23 @@ import json
 from typing import Any, Dict, List, Optional, Sequence
 
 from app.data.ifrs_packs.ias02_inventories import IAS02_CARDS
+from app.data.ifrs_packs.ias10_events_after import IAS10_CARDS
 from app.data.ifrs_packs.ias16_ppe import IAS16_CARDS
+from app.data.ifrs_packs.ias36_impairment import IAS36_CARDS
+from app.data.ifrs_packs.ias37_provisions import IAS37_CARDS
 from app.data.ifrs_packs.ias41_agriculture import IAS41_CARDS
+from app.data.ifrs_packs.ifrs15_revenue import IFRS15_CARDS
+from app.data.ifrs_packs.ifrs16_leases import IFRS16_CARDS
 
 ALL_PACK_CARDS: List[Dict[str, Any]] = [
     *IAS41_CARDS,
     *IAS16_CARDS,
     *IAS02_CARDS,
+    *IAS36_CARDS,
+    *IFRS16_CARDS,
+    *IFRS15_CARDS,
+    *IAS10_CARDS,
+    *IAS37_CARDS,
 ]
 
 
@@ -58,7 +68,14 @@ def load_cards(standards: Optional[Sequence[str]] = None) -> List[Dict[str, Any]
     """Return normalized cards (optionally filtered by standard names)."""
     allowed = None
     if standards:
-        allowed = {s.strip().upper().replace("IAS02", "IAS 2").replace("IAS2", "IAS 2").replace("IAS41", "IAS 41").replace("IAS16", "IAS 16") for s in standards if s.strip()}
+        _aliases = {
+            "IAS02": "IAS 2", "IAS2": "IAS 2",
+            "IAS10": "IAS 10", "IAS16": "IAS 16",
+            "IAS36": "IAS 36", "IAS37": "IAS 37",
+            "IAS41": "IAS 41",
+            "IFRS15": "IFRS 15", "IFRS16": "IFRS 16",
+        }
+        allowed = {_aliases.get(s.strip().upper(), s.strip().upper()) for s in standards if s.strip()}
     out: List[Dict[str, Any]] = []
     for raw in ALL_PACK_CARDS:
         std_norm = str(raw["standard"]).strip().upper()

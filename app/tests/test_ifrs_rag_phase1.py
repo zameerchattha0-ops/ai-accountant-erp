@@ -17,9 +17,9 @@ from app.services.ifrs_rag_service import (
 
 
 class TestIfrsPackIntegrity:
-    def test_all_packs_have_40_unique_valid_cards_and_zero_em_dashes(self):
+    def test_all_packs_have_82_unique_valid_cards_and_zero_em_dashes(self):
         cards = load_cards()
-        assert len(cards) == 40
+        assert len(cards) == 82
         keys = [c["scenario_key"] for c in cards]
         assert len(keys) == len(set(keys))
 
@@ -39,6 +39,11 @@ class TestIfrsPackIntegrity:
         assert by_std["IAS 41"] == 18
         assert by_std["IAS 16"] == 12
         assert by_std["IAS 2"] == 10
+        assert by_std["IAS 36"] == 8
+        assert by_std["IFRS 16"] == 10
+        assert by_std["IFRS 15"] == 10
+        assert by_std["IAS 10"] == 6
+        assert by_std["IAS 37"] == 8
 
 
 class TestIfrsRagRetrieval:
@@ -208,3 +213,26 @@ class TestPhase2PromptWiring:
         )
         assert "VERIFIED IFRS / IAS TREATMENT GUIDANCE:" in prompt
         assert prompt.index("VERIFIED IFRS / IAS TREATMENT GUIDANCE:") < prompt.index("CANDIDATES (id | code")
+
+
+class TestPhase3StandardsRetrieval:
+    def test_ias36_goodwill_impairment_reversal_prohibited(self):
+        cards = retrieve_local_fallback("reverse goodwill impairment loss", top_k=3)
+        assert any(c.scenario_key == "ias36_reversal_of_impairment_loss" for c in cards)
+
+    def test_ifrs16_sale_and_leaseback(self):
+        cards = retrieve_local_fallback("sold building and leased back sale and leaseback", top_k=3)
+        assert cards[0].scenario_key == "ifrs16_sale_and_leaseback"
+        assert "IFRS 15" in multi_standard_summary(cards)
+
+    def test_ifrs15_customer_advance_contract_liability(self):
+        cards = retrieve_local_fallback("customer advance deposit received before delivery", top_k=3)
+        assert any(c.scenario_key == "ifrs15_customer_advances_and_contract_liabilities" for c in cards)
+
+    def test_ias10_dividends_after_year_end(self):
+        cards = retrieve_local_fallback("final dividend declared after year end", top_k=3)
+        assert cards[0].scenario_key == "ias10_dividends_declared_after_year_end"
+
+    def test_ias37_insurance_claim_contingent_asset(self):
+        cards = retrieve_local_fallback("pending insurance claim reimbursement", top_k=3)
+        assert cards[0].scenario_key == "ias37_contingent_assets_and_insurance_claims"
