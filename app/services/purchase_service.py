@@ -81,10 +81,12 @@ async def create_purchase_bill(
     # sequence allowed. All arithmetic and validation above is unchanged; the
     # bill is created without a journal here (journal attachment on posting /
     # settlement is unchanged behaviour).
+    raw_status = str(status or "DRAFT").upper()
+    effective_status = "OPEN" if (journal and raw_status == "DRAFT") else raw_status
     header = {
         "supplier_id": str(supplier_id),
         "bill_date": b_date,
-        "status": str(status or "DRAFT").upper(),
+        "status": effective_status,
         "due_date": due_date,
         "currency_code": currency_code,
         "subtotal": subtotal,

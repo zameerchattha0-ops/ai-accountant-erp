@@ -1496,3 +1496,141 @@ class TestPrepaidInsuranceAndScrapSaleAndMachineryContra:
         assert captured.get("name") == "Accumulated Depreciation - Machinery & Equipment"
         assert captured.get("normal_balance") == "DEBIT"
         assert "Computer Equipment" not in str(res.get("name") or "")
+
+
+class TestDec22AndNonAccountantFixes:
+    @pytest.mark.asyncio
+    async def test_resolve_cash_account_prefers_leaf_1020_over_parent_equivalents(self, monkeypatch):
+        from app.repositories import account_repository as a_repo
+        from app.services.fixed_asset_service import _resolve_cash_account
+
+        parent_id = str(uuid.uuid4())
+        cash_id = str(uuid.uuid4())
+        bank_id = str(uuid.uuid4())
+
+        async def fake_chart(org_id, account_type=None, limit=150):
+            return [
+                {"id": parent_id, "code": "1000", "name": "Cash & Cash Equivalents", "account_type": "ASSET", "is_group": True},
+                {"id": bank_id, "code": "1010", "name": "Bank Account", "account_type": "ASSET", "parent_id": parent_id},
+                {"id": cash_id, "code": "1020", "name": "Cash", "account_type": "ASSET", "parent_id": parent_id},
+            ]
+
+        monkeypatch.setattr(a_repo, "get_chart_of_accounts", fake_chart)
+        picked = await _resolve_cash_account(ORG_ID)
+        assert picked is not None
+        assert picked["id"] == cash_id
+        assert picked["code"] == "1020"
+
+    @pytest.mark.asyncio
+    async def test_resolve_default_expense_falls_back_to_general_parent_when_all_generic_have_children(self, monkeypatch):
+        import app.accounting_engine as engine
+        from app.repositories import account_repository as a_repo
+
+        gen_id = str(uuid.uuid4())
+        op_id = str(uuid.uuid4())
+        dep_id = str(uuid.uuid4())
+        loss_id = str(uuid.uuid4())
+
+        async def fake_chart(org_id, account_type=None, limit=100):
+            return [
+                {"id": dep_id, "code": "6200", "name": "Depreciation Expense", "account_type": "EXPENSE"},
+                {"id": op_id, "code": "6150", "name": "Operating Expenses", "account_type": "EXPENSE"},
+                {"id": gen_id, "code": "6000", "name": "General Operating Expense", "account_type": "EXPENSE"},
+                {"id": loss_id, "code": "6910", "name": "Loss on Disposal of Assets", "account_type": "EXPENSE"},
+            ]
+
+        async def fake_groups(org_id):
+            return {gen_id, op_id}
+
+        monkeypatch.setattr(a_repo, "get_chart_of_accounts", fake_chart)
+        monkeypatch.setattr(a_repo, "get_grouping_account_ids", fake_groups)
+        picked = await engine._resolve_default_account(ORG_ID, "EXPENSE")
+        assert picked is not None
+        assert picked["id"] == gen_id
+        assert picked["code"] == "6000"
+
+    def test_agent_response_strips_all_em_and_en_dashes(self):
+        from app.models.schemas import AgentResponse, ExecutionStatus, QuestionOption
+
+        resp = AgentResponse(
+            status=ExecutionStatus.AWAITING_CLARIFICATION,
+            summary="Recorded JV-000100 \u2014 posted today\u2013ok",
+            question="How was this paid \u2014 cash or bank?",
+            options=["Cash \u2014 on hand", "Bank \u2013 transfer"],
+            question_options=[[QuestionOption(value="CASH_EM\u2014RAW", label="Cash \u2014 on hand")]],
+            questionnaire={
+                "version": 1,
+                "intent": "record_expense",
+                "intro": "Quick details \u2014 one moment:",
+                "questions": [
+                    {
+                        "id": "q1",
+                        "field": "payment_type",
+                        "kind": "choice",
+                        "question": "Paid how \u2014 cash or bank?",
+                        "options": [{"value": "BANK", "label": "Bank \u2014 recommended"}],
+                        "answer_hint": "cash \u2013 or bank",
+                        "why": "Needed \u2014 for ledger",
+                        "required": True,
+                    }
+                ],
+            },
+            living_draft={"compliance_notes": ["Limit \u2014 PKR 50,000"]},
+        )
+        assert "\u2014" not in resp.summary and "\u2013" not in resp.summary
+        assert "\u2014" not in resp.question and "\u2013" not in resp.question
+        assert all("\u2014" not in o and "\u2013" not in o for o in resp.options)
+        assert resp.question_options[0][0].value == "CASH_EM\u2014RAW"
+        assert "\u2014" not in resp.question_options[0][0].label
+        q_json = str(resp.questionnaire)
+        assert "\u2014" not in q_json and "\u2013" not in q_json
+        assert "\u2014" not in str(resp.living_draft)
+
+    def test_amount_question_has_no_arbitrary_chips_and_payment_has_plain_options(self):
+        from app.conversational_manager import author_single_focused_question
+
+        q_amt = author_single_focused_question(
+            field_to_ask="amount",
+            intent="record_expense",
+            entities={"item_description": "2 bags from Hameed Stationery"},
+        )
+        assert q_amt.chips == []
+
+        q_pay = author_single_focused_question(
+            field_to_ask="payment_type",
+            intent="record_expense",
+            entities={"item_description": "2 bags", "amount": 2500},
+        )
+        assert "Cash in Hand" in q_pay.chips
+        assert "Bank Transfer / Online" in q_pay.chips
+        assert "Cheque" in q_pay.chips
+        assert "On Credit (Pay Later)" in q_pay.chips
+        assert len(q_pay.chips) <= 6
+
+    def test_questionnaire_prompts_and_render_text_have_no_em_dashes_and_include_options(self):
+        import app.questionnaire as qmod
+
+        for prompt_text in (qmod._AUTHORED_QUESTIONNAIRE_PROMPT, qmod.QUESTIONNAIRE_LLM_INSTRUCTIONS):
+            assert "\u2014" not in prompt_text
+            assert "\u2013" not in prompt_text
+            assert "em-dash" in prompt_text.lower()
+
+        assert "Straight Line (equal each year, most common)" in qmod._AUTHORED_QUESTIONNAIRE_PROMPT
+        assert "Reducing Balance (higher early, tax norm)" in qmod._AUTHORED_QUESTIONNAIRE_PROMPT
+        assert "Cash in Hand" in qmod._AUTHORED_QUESTIONNAIRE_PROMPT
+
+        q = qmod.Questionnaire(
+            intent="record_expense",
+            intro="A few quick details to record your purchase:",
+            questions=[
+                qmod.QUESTION_BANK["payment_type"],
+                qmod.QUESTION_BANK["depreciation_method"],
+            ],
+        )
+        rendered = q.render_text()
+        assert rendered is not None
+        assert "\u2014" not in rendered and "\u2013" not in rendered
+        assert "Cash in Hand" in rendered
+        assert "Bank Transfer / Online" in rendered
+        assert "Straight Line (equal each year, most common)" in rendered
+        assert "Reducing Balance (higher early, tax norm)" in rendered

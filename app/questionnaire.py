@@ -46,6 +46,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import structlog
 
+from app.models.schemas import strip_em_dashes
+
 log = structlog.get_logger(__name__)
 
 SCHEMA_VERSION = 1
@@ -152,19 +154,18 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
         field="transaction_nature",
         kind=KIND_CHOICE,
         question=(
-            "Is this item: (a) a FIXED ASSET (long-term use, to be capitalised), "
-            "(b) an INVENTORY-STOCKED PRODUCT (resale stock — catalog flag only, "
-            "quantities are not tracked), (c) a CONSUMABLE / one-off EXPENSE "
-            "(expensed immediately), or (d) a SERVICE? Please answer with a, b, c or d."
+            "Is this item: (a) a Fixed Asset (long-term use, depreciated), "
+            "(b) Inventory (bought for resale), (c) a Consumable / one-off Expense "
+            "(used up now), or (d) a Service?"
         ),
         options=(
-            ("FIXED_ASSET", "Fixed asset"),
-            ("INVENTORY", "Inventory (resale stock)"),
-            ("CONSUMABLE", "Consumable / expense"),
-            ("SERVICE", "Service"),
+            ("FIXED_ASSET", "Fixed Asset (long-term use, depreciated)"),
+            ("INVENTORY", "Inventory (bought for resale)"),
+            ("CONSUMABLE", "Operating Expense (used up now)"),
+            ("SERVICE", "Service (work or fee)"),
         ),
-        answer_hint="a, b, c or d",
-        why="The nature decides the ledger and whether it depreciates.",
+        answer_hint="Fixed Asset, Inventory, Operating Expense, or Service",
+        why="Decides the ledger and whether it depreciates.",
     ),
     "amount": QuestionSpec(
         field="amount", kind=KIND_MONEY,
@@ -175,19 +176,26 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
     "transaction_date": QuestionSpec(
         field="transaction_date", kind=KIND_DATE, question=DATE_QUESTION,
         options=_DATE_OPTIONS, answer_hint="TODAY, YYYY-MM-DD or DD/MM/YYYY",
-        why="Posting date — an entry without a date cannot be posted.",
+        why="Posting date required for the entry.",
     ),
     "payment_type": QuestionSpec(
         field="payment_type", kind=KIND_CHOICE,
-        question="Was this paid in cash or on credit?",
-        options=(("CASH", "Cash"), ("CREDIT", "On credit")),
-        answer_hint="cash or credit",
-        why="Cash settles immediately; credit opens a payable.",
+        question="How was this paid or settled?",
+        options=(
+            ("CASH", "Cash in Hand"),
+            ("BANK", "Bank Transfer / Online"),
+            ("CHEQUE", "Cheque"),
+            ("CARD", "Card / Mobile Wallet"),
+            ("CREDIT", "On Credit (Pay Later)"),
+            ("SPLIT", "Partial / Split"),
+        ),
+        answer_hint="Cash, Bank Transfer, Cheque, Card, Credit, or Split",
+        why="Chooses cash/bank ledger or opens a payable.",
     ),
     "settlement_position": QuestionSpec(
         field="settlement_position",
         kind=KIND_CHOICE,
-        question="How should this be recorded — paid now, payable (pay later), or prepaid?",
+        question="How should this be recorded: paid now, payable (pay later), or prepaid?",
         options=(
             ("PAID_NOW", "Paid now"),
             ("OUTSTANDING", "Payable (pay later)"),
@@ -236,8 +244,7 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
     "item_description": QuestionSpec(
         field="item_description", kind=KIND_TEXT,
         question=(
-            "What item or service is being invoiced? (description for the "
-            "invoice line — e.g. 'Web development services', 'HP laptops')"
+            "What item or service is being invoiced? (e.g. 'Web development services', 'HP laptops')"
         ),
         answer_hint="Item or service description",
         why="The document line needs a description.",
@@ -245,8 +252,7 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
     "quantity": QuestionSpec(
         field="quantity", kind=KIND_NUMBER,
         question=(
-            "How many units are you invoicing? (quantity — reply with just "
-            "the number; the line total you gave is divided across the units)"
+            "How many units are you invoicing? (Reply with just the number; total is divided across units.)"
         ),
         answer_hint="A number", why="Unit price is derived from the total.",
     ),
@@ -260,38 +266,34 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
     "useful_life_years": QuestionSpec(
         field="useful_life_years", kind=KIND_NUMBER,
         question=(
-            "What is the USEFUL LIFE of this asset in years? (e.g. vehicles 5, "
-            "computers 4, furniture 10 — reply NONE if you do not want a "
-            "depreciation schedule yet)"
+            "How many years will you use this asset? (Norms: IT 3 yrs, vehicles/furniture 5 yrs, machinery 10 yrs.)"
         ),
-        options=(("NONE", "No depreciation schedule"),),
+        options=(
+            ("3", "3 years (IT / computers)"),
+            ("5", "5 years (vehicles / furniture)"),
+            ("10", "10 years (machinery)"),
+            ("NONE", "No depreciation schedule"),
+        ),
         answer_hint="Number of years, or NONE",
-        why="Depreciation charge = (cost − salvage) ÷ useful life.",
+        why="Sets the yearly depreciation period.",
     ),
     "depreciation_method": QuestionSpec(
         field="depreciation_method", kind=KIND_CHOICE,
-        question=(
-            "Which DEPRECIATION METHOD should I use? (a) STRAIGHT LINE "
-            "(equal charge every month), (b) REDUCING BALANCE (a fixed % of "
-            "the book value each year — reply the % too if you have one), or "
-            "(c) NONE for now"
-        ),
+        question="Which depreciation method should I use?",
         options=(
-            ("STRAIGHT_LINE", "Straight line"),
-            ("REDUCING_BALANCE", "Reducing balance"),
+            ("STRAIGHT_LINE", "Straight Line (equal each year, most common)"),
+            ("REDUCING_BALANCE", "Reducing Balance (higher early, tax norm)"),
             ("NONE", "None for now"),
         ),
-        answer_hint="straight line / reducing balance / none",
-        why="The method decides how the asset is written down each period.",
+        answer_hint="Straight Line, Reducing Balance, or None",
+        why="Controls how asset cost is spread across years.",
     ),
     "salvage_value": QuestionSpec(
         field="salvage_value", kind=KIND_MONEY,
         question=(
-            "What RESIDUAL / SALVAGE value will this asset have at the end of "
-            "its useful life? (reply 0 if none — depreciation never takes the "
-            "book value below this)"
+            "What estimated resale/scrap value will remain at the end of life? (Reply 0 if none.)"
         ),
-        answer_hint="A number, e.g. 50000 — or 0",
+        answer_hint="A number, e.g. 50000, or 0",
         why="Depreciation stops at the salvage value.",
     ),
     # --- Projects --------------------------------------------------------
@@ -323,8 +325,8 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
     "project_code": QuestionSpec(
         field="project_code", kind=KIND_TEXT,
         question=(
-            "Which project code should I use? (a short code, e.g. MOB-001 — "
-            "reply NONE and I will generate one)"
+            "Which project code should I use? (a short code, e.g. MOB-001, "
+            "or reply NONE to generate one)"
         ),
         options=(("NONE", "Generate one for me"),),
         answer_hint="A short code, or NONE",
@@ -508,16 +510,31 @@ class Questionnaire:
     def fields(self) -> List[str]:
         return [q.field for q in self.questions]
 
+    def _format_line(self, q: QuestionSpec) -> str:
+        text = strip_em_dashes(q.question).strip()
+        if q.options and q.kind != KIND_DATE:
+            low_text = text.lower()
+            labels = [strip_em_dashes(lbl).strip() for _, lbl in q.options if str(lbl or "").strip()]
+            # Append plain-English options inline when the question text doesn't already name them
+            missing_labels = [
+                lbl for lbl in labels
+                if lbl.lower() not in low_text
+                and lbl.split("(")[0].strip().lower() not in low_text
+            ]
+            if labels and len(missing_labels) >= max(1, (len(labels) + 1) // 2):
+                text = f"{text} (Options: {', '.join(labels)})"
+        return text
+
     def render_text(self) -> Optional[str]:
         """The numbered text form (historical answer-merge contract)."""
         cleaned = [q for q in self.questions if (q.question or "").strip()]
         if not cleaned:
             return None
         if len(cleaned) == 1:
-            return cleaned[0].question
-        lines = [self.intro or QUESTIONNAIRE_INTRO]
+            return self._format_line(cleaned[0])
+        lines = [strip_em_dashes(self.intro or QUESTIONNAIRE_INTRO)]
         for i, q in enumerate(cleaned, start=1):
-            lines.append(f"{i}. {q.question}")
+            lines.append(f"{i}. {self._format_line(q)}")
         return "\n".join(lines)
 
     def render_options(self) -> Optional[List[Optional[List[Dict[str, str]]]]]:
@@ -690,42 +707,46 @@ When a user informs about PLANNING or INTENDING to buy items (e.g. "I am purchas
   1) Advise that for planned capital purchases like furniture, standard corporate procurement control requires requesting quotations from multiple vendors to select the best vendor based on price, quality, warranty, delivery terms, and active tax filer status.
   2) Advise that once quotations are obtained and a vendor is selected, they can send the quotation details so you can create a formal Request for Quotation (RFQ) or Purchase Order (PO) to issue to the vendor for the actual purchase.
   3) Explain that once delivered with an invoice, it will be capitalized under Fixed Assets and depreciated annually under the 3rd Schedule of ITO 2001, subject to Section 73 (payments > PKR 50,000 via bank transfer) and Section 153 WHT.
-Otherwise, when the user is recording an already-completed transaction ("record a purchase...", "purchased...", "paid...", "sold..."), write a concise 1-2 sentence plain-English intro explaining what transaction/document is being recorded and why the missing details are needed — do NOT lecture them to obtain vendor quotations first.
+Otherwise, when the user is recording an already-completed transaction ("record a purchase...", "purchased...", "paid...", "sold..."), write a concise 1-2 sentence plain-English intro explaining what transaction/document is being recorded and why the missing details are needed; do NOT lecture them to obtain vendor quotations first.
 
 You are given:
-  * INTENT — what the user is trying to record;
-  * MUST_ASK — the fields that are genuinely missing (each with a draft question);
-  * KNOWN_FACTS — facts extracted from the user's own words (NEVER ask these);
-  * CONTEXT — what the books already contain for this request.
+  * INTENT: what the user is trying to record;
+  * MUST_ASK: the fields that are genuinely missing (each with a draft question);
+  * KNOWN_FACTS: facts extracted from the user's own words (NEVER ask these);
+  * CONTEXT: what the books already contain for this request.
 
 Reply with ONLY this JSON object (no prose, no markdown):
 
-{"intro": "<Authoritative CFO / CA / Procurement consultation explaining quotation best practice, RFQ/PO generation, and accounting/tax treatment>",
+{"intro": "<concise 1-2 sentence CFO consultation without jargon or em-dashes>",
  "questions": [{"field": "<one MUST_ASK field, verbatim>",
                 "kind": "choice|date|money|number|text",
-                "question": "<ONE sentence, at most 300 characters>",
-                "options": [{"value": "<tapped answer>", "label": "<chip text>"}],
-                "answer_hint": "<how to answer>",
-                "why": "<why it is needed>"},
+                "question": "<ONE concise, effective sentence for a non-accountant, at most 300 characters>",
+                "options": [{"value": "<tapped answer>", "label": "<plain-English chip text>"}],
+                "answer_hint": "<short hint>",
+                "why": "<one short phrase>"},
                {"field": "<another MUST_ASK field, verbatim>",
                 "already_answered": true,
                 "value": "<the fact, copied from KNOWN_FACTS or CONTEXT>"}]}
 
 A MUST_ASK field whose answer ALREADY EXISTS in KNOWN_FACTS or CONTEXT
-(extraction simply missed it) is NOT asked — replace its question with the
+(extraction simply missed it) is NOT asked; replace its question with the
 "already_answered" form above.  Python validates the value (a choice must
 be one of the draft's own option values, a date must parse, a money/number
 must be numeric) and then treats the field as ANSWERED.  An invalid fill
 is DISCARDED and the question is asked instead.
 
 Rules (any violation discards your answer):
-  1. One entry per MUST_ASK field — never invent fields; entries are
+  1. One entry per MUST_ASK field; never invent fields; entries are
      questions OR already_answered fills, never both for the same field;
-  2. NEVER ask about anything in KNOWN_FACTS or CONTEXT — skip-and-fill it;
-  3. Keep the draft's meaning and number formats; you may only reword for
-     clarity, and you must repeat the known facts the question relies on;
-  4. For a finite decision set give 2-6 tap options; otherwise options [].
+  2. NEVER ask about anything in KNOWN_FACTS or CONTEXT; skip-and-fill it;
+  3. Keep questions concise and effective in ONE short sentence (no long
+     "why" essays); repeat the known facts the question relies on;
+  4. Whenever asking about an accounting or business term (settlement method,
+     depreciation method, useful life, nature, tax treatment), give 2-6
+     plain-English options so a non-accountant can pick the right option
+     without knowing jargon; for open-ended amounts use options [];
   5. No markdown, no numbering, no lists inside a question.
+  6. NEVER use em-dashes or en-dashes anywhere; use commas, colons, parentheses, or hyphens (-).
 """
 
 
@@ -733,6 +754,7 @@ def _clean_text(value: Any, limit: int) -> Optional[str]:
     text = str(value or "").strip()
     if not text:
         return None
+    text = strip_em_dashes(text)
     text = _MARKDOWN_RE.sub("", text)
     text = re.sub(r"\s+", " ", text).strip()
     if not text or len(text) > limit:
@@ -1164,11 +1186,11 @@ def questionnaire_from_authored(
 # One-line gloss per routing field: guidance for the question WRITER (what
 # an answer to this field means in the books), never a question template.
 _FIELD_GLOSS: Dict[str, str] = {
-    "transaction_date": "when the event happened — a date",
-    "payment_type": "how it was settled — cash ledger, bank ledger, or on credit",
-    "payment_method": "the recorded settlement (CASH, BANK, CREDIT, ...)",
+    "transaction_date": "when the event happened (a date)",
+    "payment_type": "how it was settled (cash, bank transfer, cheque, card, credit, or split)",
+    "payment_method": "how it was settled (cash, bank transfer, cheque, card, credit, or split)",
     "transaction_nature": (
-        "what the item actually is — fixed asset, inventory-stocked product, "
+        "what the item actually is: fixed asset, inventory-stocked product, "
         "consumable/one-off expense, or service"
     ),
     "transaction_purpose": "what the money was actually for (rent, salaries, repairs, ...)",
@@ -1203,55 +1225,44 @@ _FIELD_GLOSS: Dict[str, str] = {
 # (app/llm_classification.build_prompt).
 _AUTHORED_QUESTIONNAIRE_PROMPT = """You are the Senior CFO, Chartered Accountant and Chief Procurement Advisor of an intelligent enterprise ERP agent.
 
-A user has requested an action or is informing the system about an intended transaction where material accounting facts are missing or consultation is needed. You analyze the user's request, the business context, the live chart of accounts, and the answers already given, then WRITE an authoritative, context-aware CFO consultation and intelligent questions that close any remaining gaps — in the product's fixed JSON format.
+A user has requested an action or is informing the system about an intended transaction where material accounting facts are missing or consultation is needed. You analyze the user's request, the business context, the live chart of accounts, and the answers already given, then WRITE concise, non-accountant-friendly questions that close any remaining gaps in the product's fixed JSON format.
 
-ACCOUNTING MODULE REASONING GUIDELINES:
+NON-ACCOUNTANT GUIDANCE & PLAIN-ENGLISH OPTIONS:
+Keep every question effective in ONE short sentence (no long "why" essays). Whenever asking about an accounting or business term, always provide plain-English options so a non-accountant can pick the right answer without knowing jargon:
+- Settlement (payment_type / payment_method): [{"value": "CASH", "label": "Cash in Hand"}, {"value": "BANK", "label": "Bank Transfer / Online"}, {"value": "CHEQUE", "label": "Cheque"}, {"value": "CARD", "label": "Card / Mobile Wallet"}, {"value": "CREDIT", "label": "On Credit (Pay Later)"}, {"value": "SPLIT", "label": "Partial / Split"}]. If amount exceeds PKR 50,000, mark Bank Transfer as "(Recommended u/s 73)".
+- Depreciation method (depreciation_method): [{"value": "STRAIGHT_LINE", "label": "Straight Line (equal each year, most common)"}, {"value": "REDUCING_BALANCE", "label": "Reducing Balance (higher early, tax norm)"}, {"value": "NONE", "label": "None for now"}].
+- Useful life (useful_life_years): Match the asset-class norm and mark it "(Recommended)": IT/computers 3 yrs, vehicles/furniture 5 yrs, heavy machinery 10 yrs.
+  Example options for IT/computers: [{"value": "3", "label": "3 Years (Recommended for IT)"}, {"value": "5", "label": "5 Years"}, {"value": "10", "label": "10 Years"}, {"value": "NONE", "label": "No Depreciation Schedule"}].
+  Example options for furniture/vehicles: [{"value": "5", "label": "5 Years (Recommended)"}, {"value": "10", "label": "10 Years"}, {"value": "3", "label": "3 Years"}, {"value": "NONE", "label": "No Depreciation Schedule"}].
+  Example options for heavy machinery: [{"value": "10", "label": "10 Years (Recommended for machinery)"}, {"value": "5", "label": "5 Years"}, {"value": "3", "label": "3 Years"}, {"value": "NONE", "label": "No Depreciation Schedule"}].
+- Transaction nature (transaction_nature): [{"value": "FIXED_ASSET", "label": "Fixed Asset (long-term use, depreciated)"}, {"value": "INVENTORY", "label": "Inventory (bought for resale)"}, {"value": "CONSUMABLE", "label": "Operating Expense (used up now)"}, {"value": "SERVICE", "label": "Service (work or fee)"}].
+- Open-ended amount (amount): ALWAYS set "options": [] (never invent arbitrary PKR chips).
 
-1. FIXED ASSETS & CAPITALIZATION (IAS 16 Property, Plant & Equipment):
-   When NATURE is FIXED_ASSET or INTENT is register_fixed_asset (e.g. purchasing tables, chairs, laptops, equipment, vehicles):
-   - EXPLAIN TREATMENT IN INTRO: State that because this item is for business operational use (not resale inventory), it is being capitalized under Fixed Assets (naming the specific ledger identified in SYSTEM_CONTEXT, e.g. '1510 Furniture & Fixtures').
-   - USEFUL LIFE (useful_life_years): Ask how many years the business plans to use this asset. Match the recommended chip to the asset class (computers/IT hardware 3 yrs -> "Accept 3-Yr Straight Line (Recommended)", furniture/fixtures/vehicles 5 yrs -> "Accept 5-Yr Straight Line (Recommended)", heavy plant & machinery 10 yrs -> "Accept 10-Yr Straight Line (Recommended)").
-     Example options for IT/computers: [{"value": "3", "label": "Accept 3-Yr Straight Line (Recommended)"}, {"value": "5", "label": "5 Years Straight Line"}, {"value": "10", "label": "10 Years"}, {"value": "NONE", "label": "No Depreciation Schedule (Cost Only)"}].
-     Example options for furniture/fixtures/vehicles: [{"value": "5", "label": "Accept 5-Yr Straight Line (Recommended)"}, {"value": "10", "label": "10 Years Straight Line"}, {"value": "3", "label": "3 Years Straight Line"}, {"value": "NONE", "label": "No Depreciation Schedule (Cost Only)"}].
-   - DEPRECIATION METHOD (depreciation_method): Ask which depreciation method to apply, using the matching asset-class recommended schedule (never suggest 3-Yr for furniture/vehicles or 5-Yr for IT hardware).
-     Example options: [{"value": "STRAIGHT_LINE", "label": "Straight Line (Equal Monthly)"}, {"value": "REDUCING_BALANCE", "label": "Reducing Balance (ITO 3rd Schedule)"}, {"value": "NONE", "label": "None for now"}].
-   - SALVAGE VALUE (salvage_value): Ask for the estimated residual scrap value at the end of life (default is 0).
-     Options: [{"value": "0", "label": "PKR 0 (Zero Scrap Value)"}].
-   - SETTLEMENT (payment_type / payment_method): Emphasize Section 73 Income Tax Ordinance compliance (payments exceeding PKR 50,000 must be through banking channels for tax deductibility).
-     Options: [{"value": "BANK", "label": "Bank Transfer (Recommended u/s 73)"}, {"value": "CASH", "label": "Cash (under PKR 50,000 only)"}, {"value": "CREDIT", "label": "Credit / Pay Later"}].
-
-2. INVENTORY & PROCUREMENT (IAS 2 Inventories):
-   When NATURE is INVENTORY (goods purchased for resale to customers):
-   - Explain that items are being added to the product catalogue / stock ledger.
-   - Inquire on total purchase cost or unit price, unit quantity, and supplier.
-
-3. OPERATING EXPENSES & SERVICES (IAS 1 & Sec 153 Withholding Tax):
-   When NATURE is CONSUMABLE, OPERATING_EXPENSE, or SERVICE:
-   - Clarify the specific business purpose and Section 153 WHT category.
-   - For wht_certificate: offer [{"value": "EXEMPTION_PROVIDED", "label": "Exemption Certificate (0% WHT)"}, {"value": "DEDUCT_IT_SERVICES_4", "label": "IT Services (4% WHT)"}, {"value": "DEDUCT_GOODS_5", "label": "Goods (5% / 5.5% WHT)"}, {"value": "DEDUCT_SERVICES_14", "label": "Other Services (14% WHT)"}, {"value": "DEDUCT_PROFESSIONAL_15", "label": "Professional Services (15% WHT)"}, {"value": "CUSTOM_TAX", "label": "Custom Tax Rate"}].
-
-4. PLANNED / PROSPECTIVE PURCHASES (Procurement Advisory):
-   ONLY when the user states a PLANNED purchase (e.g. "I am planning to buy laptops"):
-   - Advise getting quotations from 2-3 vendors to evaluate pricing, quality, and ATL status. Offer formal RFQ / Purchase Order creation.
+ACCOUNTING MODULE CONTEXT:
+1. FIXED ASSETS (IAS 16): When NATURE is FIXED_ASSET or INTENT is register_fixed_asset, state in 1 short sentence that it is being capitalized under the ledger from SYSTEM_CONTEXT (e.g. '1510 Furniture & Fixtures'). For salvage_value default to [{"value": "0", "label": "PKR 0 (Zero Scrap Value)"}].
+2. INVENTORY (IAS 2): When NATURE is INVENTORY, note briefly that items go into the product catalogue / stock ledger and ask for missing cost/price, quantity, and supplier.
+3. OPERATING EXPENSES & SERVICES (IAS 1 & Sec 153 WHT): Clarify the business purpose briefly. For wht_certificate offer: [{"value": "EXEMPTION_PROVIDED", "label": "Exemption Certificate (0% WHT)"}, {"value": "DEDUCT_IT_SERVICES_4", "label": "IT Services (4% WHT)"}, {"value": "DEDUCT_GOODS_5", "label": "Goods (5% / 5.5% WHT)"}, {"value": "DEDUCT_SERVICES_14", "label": "Other Services (14% WHT)"}, {"value": "DEDUCT_PROFESSIONAL_15", "label": "Professional Services (15% WHT)"}, {"value": "CUSTOM_TAX", "label": "Custom Tax Rate"}].
+4. PLANNED / PROSPECTIVE PURCHASES: ONLY when the user states a PLANNED purchase (e.g. "planning to buy laptops"), briefly suggest getting 2-3 vendor quotes and offer RFQ / PO creation.
 
 Reply with ONLY this JSON object (no prose, no markdown outside the JSON):
 
-{"intro": "<Authoritative, professional CFO / CA consultation explaining the economic rationale, identified ledger, and compliance requirements in 1-2 friendly sentences>",
+{"intro": "<1-2 concise sentences stating the ledger/treatment with zero jargon>",
  "questions": [{"field": "<one FIELD_VOCABULARY name>",
                 "kind": "choice|date|money|number|text",
-                "question": "<ONE clear, business-friendly sentence, at most 300 characters>",
-                "options": [{"value": "<the recorded answer>", "label": "<chip text>"}],
-                "answer_hint": "<how to answer>",
-                "why": "<why it is needed>"}]}
+                "question": "<ONE concise, effective sentence, at most 300 characters>",
+                "options": [{"value": "<the recorded answer>", "label": "<plain-English chip text>"}],
+                "answer_hint": "<short hint>",
+                "why": "<one short phrase>"}]}
 
 Rules (any violation discards that question):
-  1. Ask EVERY missing material fact in this ONE questionnaire — never invent fields and never ask anything in KNOWN_FACTS or ANSWERED_HISTORY;
-  2. A finite decision gets 2-6 options: "value" is what the answer records ("CASH"), "label" is the chip text ("Cash"); otherwise "options": [];
-  3. One sentence per question, plain text — no markdown, no numbering; repeat the known facts the question relies on so it needs no outside context;
-  4. "field" is what routes the answer into the books — a question whose field is not in FIELD_VOCABULARY is dropped;
-  5. TODAY (when given) resolves relative wording — never ask for what it already resolves;
-  6. only fields in MISSING_MATERIAL_FACTS are open this round — a question for any other field is dropped;
-  7. SYSTEM_CONTEXT values (IDENTIFIED_LEDGER / NATURE) are ALREADY DECIDED — never ask about them; you may NAME the ledger inside a question's wording so the user sees what their answer affects.
+  1. Ask EVERY missing material fact in this ONE questionnaire; never invent fields and never ask anything in KNOWN_FACTS or ANSWERED_HISTORY;
+  2. A finite decision or accounting term gets 2-6 plain-English options ("value" is the recorded code like "CASH", "label" is the user-friendly option); open-ended amount gets "options": [];
+  3. One short, effective sentence per question, plain text (no markdown, no numbering, no long "why" essays); repeat the known facts the question relies on;
+  4. "field" routes the answer into the books; a question whose field is not in FIELD_VOCABULARY is dropped;
+  5. TODAY (when given) resolves relative wording; never ask for what it already resolves;
+  6. Only fields in MISSING_MATERIAL_FACTS are open this round; a question for any other field is dropped;
+  7. SYSTEM_CONTEXT values (IDENTIFIED_LEDGER / NATURE) are ALREADY DECIDED; never ask about them, just name the ledger briefly when helpful;
+  8. NEVER use em-dashes or en-dashes anywhere; use commas, colons, parentheses, or hyphens (-).
 """
 
 
@@ -1406,8 +1417,8 @@ async def author_questionnaire(
                     kind=KIND_CHOICE,
                     question=_hinted,
                     options=(
-                        ("INVENTORY", "Yes — INVENTORY (resale stock)"),
-                        ("FIXED_ASSET", "No — FIXED ASSET this time"),
+                        ("INVENTORY", "Yes - INVENTORY (resale stock)"),
+                        ("FIXED_ASSET", "No - FIXED ASSET this time"),
                         ("CONSUMABLE", "Consumable / one-off expense"),
                         ("SERVICE", "Service"),
                     ),

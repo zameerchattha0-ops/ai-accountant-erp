@@ -963,18 +963,22 @@ async def _resolve_default_account(
     accounts = await a_repo.get_chart_of_accounts(
         organization_id, account_type=account_type, limit=100,
     )
+    all_accounts = list(accounts or [])
     if accounts:
         group_ids = await _grouping_account_ids(organization_id)
         accounts = [a for a in accounts if a.get("id") not in group_ids]
 
     if account_type == "EXPENSE":
-        generic_terms = ("general", "other", "miscellaneous", "sundry", "operating")
-        for acc in accounts:
-            name = (acc.get("name") or "").lower()
-            if "accumulated" in name or "depreciation" in name:
-                continue
-            if any(t in name for t in generic_terms):
-                return acc
+        preferred_terms = ("general", "miscellaneous", "sundry", "other")
+        fallback_terms = ("operating",)
+        for pool in (accounts, all_accounts):
+            for term_group in (preferred_terms, fallback_terms):
+                for acc in pool:
+                    name = (acc.get("name") or "").lower()
+                    if "accumulated" in name or "depreciation" in name:
+                        continue
+                    if any(t in name for t in term_group):
+                        return acc
         log.warning(
             "accounting_engine.no_generic_expense_default",
             hint="post with an explicit account hint instead",
@@ -2009,9 +2013,19 @@ async def auto_journal(
             ) else await _resolve_default_account(
                 organization_id, "EXPENSE",
             )
-            cash_acct = await _resolve_default_account(
-                organization_id, "ASSET", fallback_type="CURRENT_ASSET",
-            )
+            _pm_exp = str(payment_method or "").strip().upper()
+            if _pm_exp in ("BANK", "BANK_TRANSFER", "CHEQUE", "CHECK", "CARD", "WIRE", "ONLINE"):
+                cash_acct = await _resolve_named_postable_account(organization_id, "Bank")
+                if not cash_acct:
+                    cash_acct = await _resolve_default_account(
+                        organization_id, "ASSET", fallback_type="CURRENT_ASSET",
+                    )
+            else:
+                cash_acct = await _resolve_cash_account(organization_id)
+                if not cash_acct:
+                    cash_acct = await _resolve_default_account(
+                        organization_id, "ASSET", fallback_type="CURRENT_ASSET",
+                    )
             if not expense_acct or not cash_acct:
                 return {"journal_warning": "Cannot resolve Expense or Cash accounts"}
             entry = await record_expense(

@@ -260,9 +260,11 @@ class TestConfirmationIntentReconciliation:
         assert intent_requires_confirmation("register_fixed_asset") is True
         assert intent_requires_confirmation("create_invoice") is True
         assert intent_requires_confirmation("record_receipt") is True
+        assert intent_requires_confirmation("record_expense") is True
+        assert intent_requires_confirmation("create_compound_journal") is True
 
     def test_non_confirmation_members(self):
-        assert intent_requires_confirmation("record_expense") is False
+        assert intent_requires_confirmation("generate_trial_balance") is False
         assert intent_requires_confirmation("unknown") is False
 
 

@@ -9,12 +9,64 @@ invalid identifiers from propagating through the system.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import date, datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+_DASH_SPACED_RE = re.compile(r"\s+[—–]\s+")
+
+
+def strip_em_dashes(value: Any) -> Any:
+    """Recursively replace em-dashes and en-dashes with plain ASCII hyphens."""
+    if isinstance(value, str):
+        if "\u2014" not in value and "\u2013" not in value:
+            return value
+        return _DASH_SPACED_RE.sub(" - ", value).replace("\u2014", "-").replace("\u2013", "-")
+    if isinstance(value, list):
+        return [strip_em_dashes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(strip_em_dashes(item) for item in value)
+    if isinstance(value, dict):
+        return {k: strip_em_dashes(v) for k, v in value.items()}
+    return value
+
+
+def _sanitize_questionnaire_dashes(payload: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return payload
+    cleaned = dict(payload)
+    if isinstance(cleaned.get("intro"), str):
+        cleaned["intro"] = strip_em_dashes(cleaned["intro"])
+    qs = cleaned.get("questions")
+    if isinstance(qs, list):
+        new_qs = []
+        for q in qs:
+            if not isinstance(q, dict):
+                new_qs.append(q)
+                continue
+            nq = dict(q)
+            for key in ("question", "answer_hint", "why"):
+                if isinstance(nq.get(key), str):
+                    nq[key] = strip_em_dashes(nq[key])
+            if isinstance(nq.get("options"), list):
+                new_opts = []
+                for opt in nq["options"]:
+                    if isinstance(opt, dict):
+                        nopt = dict(opt)
+                        if isinstance(nopt.get("label"), str):
+                            nopt["label"] = strip_em_dashes(nopt["label"])
+                        new_opts.append(nopt)
+                    else:
+                        new_opts.append(strip_em_dashes(opt))
+                nq["options"] = new_opts
+            new_qs.append(nq)
+        cleaned["questions"] = new_qs
+    return cleaned
 
 
 # ===================================================================
@@ -291,6 +343,38 @@ class AgentResponse(BaseModel):
                 coerced.append(str(item))
         return coerced
 
+    @model_validator(mode="after")
+    def _strip_all_em_dashes(self) -> "AgentResponse":
+        if self.summary is not None:
+            self.summary = strip_em_dashes(self.summary)
+        if self.question is not None:
+            self.question = strip_em_dashes(self.question)
+        if self.options is not None:
+            self.options = strip_em_dashes(self.options)
+        if self.question_options is not None:
+            self.question_options = [
+                [
+                    QuestionOption(value=opt.value, label=strip_em_dashes(opt.label))
+                    for opt in group
+                ]
+                if group is not None
+                else None
+                for group in self.question_options
+            ]
+        if self.questionnaire is not None:
+            self.questionnaire = _sanitize_questionnaire_dashes(self.questionnaire)
+        if self.living_draft is not None:
+            self.living_draft = strip_em_dashes(self.living_draft)
+        if self.interactive_artifacts is not None:
+            self.interactive_artifacts = strip_em_dashes(self.interactive_artifacts)
+        if self.simulations is not None:
+            self.simulations = strip_em_dashes(self.simulations)
+        if self.next_best_actions is not None:
+            self.next_best_actions = strip_em_dashes(self.next_best_actions)
+        if self.vendor_insights is not None:
+            self.vendor_insights = strip_em_dashes(self.vendor_insights)
+        return self
+
 
 class ClarificationResponse(BaseModel):
     """Response when the agent needs more information."""
@@ -306,6 +390,21 @@ class ClarificationResponse(BaseModel):
     vendor_insights: Optional[Dict[str, Any]] = None
     # LIVE INTENT PROGRESSION TRACKER:
     intent_progression: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _strip_all_em_dashes(self) -> "ClarificationResponse":
+        self.question = strip_em_dashes(self.question)
+        if self.living_draft is not None:
+            self.living_draft = strip_em_dashes(self.living_draft)
+        if self.interactive_artifacts is not None:
+            self.interactive_artifacts = strip_em_dashes(self.interactive_artifacts)
+        if self.simulations is not None:
+            self.simulations = strip_em_dashes(self.simulations)
+        if self.next_best_actions is not None:
+            self.next_best_actions = strip_em_dashes(self.next_best_actions)
+        if self.vendor_insights is not None:
+            self.vendor_insights = strip_em_dashes(self.vendor_insights)
+        return self
 
 
 class ConfirmationResponse(BaseModel):

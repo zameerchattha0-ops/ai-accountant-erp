@@ -13986,6 +13986,7 @@ async def execute(
         _cancel_state = {"cancelled": False}
 
         _tool_failure_counts: Dict[str, int] = {}
+        _tool_succeeded_writes: set = set()
 
 
 
@@ -14231,6 +14232,17 @@ async def execute(
 
 
 
+            if (
+                not is_read_only_tool(tool_name)
+                and tool_name not in _tool_succeeded_writes
+                and _tool_failure_counts.get(tool_name, 0) >= 1
+                and "idempotency_key" not in (args or {})
+            ):
+                args = {
+                    **(args or {}),
+                    "idempotency_key": f"{session_id}:{tool_name}:retry:{_tool_failure_counts[tool_name]}",
+                }
+
             tc = ToolCall(tool_name=tool_name, arguments=args)
 
             result = await route_tool_call(
@@ -14248,6 +14260,7 @@ async def execute(
             )
 
             if result.success and not is_read_only_tool(tool_name):
+                _tool_succeeded_writes.add(tool_name)
                 _invalidate_business_profile(organization_id)
 
             if tool_name == "create_account":
@@ -14384,9 +14397,10 @@ async def execute(
 
             # ---- P1: COGNITIVE SELF-HEALING & ENDPOINT CONTRACT GROUNDING ----
             if not result.success:
-                _tool_failure_counts[tool_name] = _tool_failure_counts.get(tool_name, 0) + 1
-                fail_count = _tool_failure_counts[tool_name]
                 raw_err = result.error or "tool invocation failed"
+                if "already being processed" not in raw_err.lower():
+                    _tool_failure_counts[tool_name] = _tool_failure_counts.get(tool_name, 0) + 1
+                fail_count = _tool_failure_counts.get(tool_name, 0)
 
                 from app.tools import tool_contracts
                 contract = tool_contracts().get(tool_name) or {}
@@ -18115,8 +18129,9 @@ async def resume_with_clarification(
             if single_hop_call is not None and (
                 str(merged_entities.get("transaction_nature") or "").upper()
                 in ("OWNER_DRAWING", "EQUITY_DRAWING")
+                or single_hop_call.tool_name == "create_expense"
             ):
-                # Owner drawings post equity withdrawals directly to the GL:
+                # Owner drawings and expenses post directly to the GL:
                 # always route through execute() so transaction_date is resolved
                 # cleanly and Phase 5 enforces user confirmation before posting.
                 log.info(
@@ -18253,7 +18268,7 @@ async def resume_with_clarification(
                         f"* **Amount:** **Rs. {amt:,.2f}**\n"
                         f"* **Payment Mode:** {pm}\n"
                         f"* **Date:** {dt}\n\n"
-                        f"Journal entry auto-prepared and posted to general ledger. [View in Expenses →](/purchases/expenses)"
+                        f"Journal entry auto-prepared and posted to general ledger. [View in Expenses →](/expenses)"
                     )
                 elif intent in ("supplier_balance", "generate_supplier_ledger") and tool_result.success:
                     supp_name = merged_entities.get("supplier_name", "Supplier")
@@ -20037,10 +20052,12 @@ async def _continue_lookup_only_plan(
 
                     f"— with arguments built from these known facts ({_facts}). "
 
-                    "Do NOT propose any search or get tool. If a required "
-
+                    "Do NOT propose any search or get tool. If a required party "
+                    "(customer or supplier) is missing and you call create_customer "
+                    "or create_supplier, ALWAYS pair it in the same plan with the "
+                    "downstream write tool (create_invoice or create_purchase_bill) "
+                    "rather than returning party creation alone. If a required "
                     "argument is genuinely unknown, return NO tool calls and "
-
                     "name the missing value in your reply."
 
                 )
@@ -20063,7 +20080,11 @@ async def _continue_lookup_only_plan(
 
                     f"{' or '.join(_write_tools)} — with arguments built from "
 
-                    "those facts."
+                    "those facts. If a required party (customer or supplier) is "
+                    "missing and you call create_customer or create_supplier, "
+                    "ALWAYS pair it in the same plan with the downstream write "
+                    "tool (create_invoice or create_purchase_bill) rather than "
+                    "returning party creation alone."
 
                 )
 

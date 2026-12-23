@@ -206,9 +206,11 @@ _CONFIRMATION_INTENTS = frozenset({
 
     # Compound journals (including owner drawings and multi-entity splits)
 
-    # post directly to the General Ledger — always ask before posting.
+    # and operating expenses post directly to the General Ledger — always ask
 
-    "create_compound_journal",
+    # before posting.
+
+    "create_compound_journal", "record_expense",
 
 })
 

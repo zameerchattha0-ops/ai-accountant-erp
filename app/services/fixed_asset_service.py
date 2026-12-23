@@ -540,30 +540,35 @@ _CASH_LEDGER_KEYWORDS: tuple = (
     "cash on hand", "cash in hand", "petty cash", "cash",
 )
 _CASH_LEDGER_EXCLUDE: tuple = (
-    "bank", "credit", "card", "receivable", "payable",
+    "bank", "credit", "card", "receivable", "payable", "equivalents",
 )
 
 
 async def _resolve_cash_account(
     organization_id: uuid.UUID,
 ) -> Optional[Dict[str, Any]]:
-    """The organisation's cash-on-hand ledger (unique name match only).
+    """The organisation's cash-on-hand ledger (prefers leaf 'Cash' ledger).
 
     ``payment_method == "CASH"`` means physical cash left the business, so the
     acquisition must CREDIT cash-on-hand — not the default bank account
-    (production 2026-10-03: "We Purchased a Car On Cash" credited 1010 Bank
-    because the settlement resolver ignored the treatment entirely).
-
-    Zero or several candidates → ``None``: the caller keeps the historical
-    bank default rather than guessing which ledger was meant.
+    (production 2026-10-03 & 2026-12-21: "Cash & Cash Equivalents" header +
+    "Cash" leaf produced 2 matches, returning None and falling through to
+    1010 Bank!).
     """
     accounts = await account_repo.get_chart_of_accounts(
         organization_id, account_type="ASSET", limit=100
     )
+    all_parent_ids = {
+        str(a.get("parent_account_id"))
+        for a in (accounts or [])
+        if a.get("parent_account_id")
+    }
     matches = [
         a
         for a in accounts or []
-        if any(
+        if not a.get("is_group")
+        and str(a.get("id") or "") not in all_parent_ids
+        and any(
             k in str(a.get("name") or "").lower()
             for k in _CASH_LEDGER_KEYWORDS
         )
@@ -572,7 +577,13 @@ async def _resolve_cash_account(
             for x in _CASH_LEDGER_EXCLUDE
         )
     ]
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    exact = [
+        a for a in matches
+        if str(a.get("name") or "").strip().lower() in ("cash", "cash on hand", "cash in hand")
+    ]
+    return exact[0] if len(exact) == 1 else None
 
 
 async def _resolve_settlement_account(

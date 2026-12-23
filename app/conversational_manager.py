@@ -212,7 +212,7 @@ def author_single_focused_question(
     # -----------------------------------------------------------------------
     if field_to_ask in ("amount", "total_amount"):
         q_text = f"What is the total amount (cost) for **{item_desc}**?"
-        chips = ["Rs. 25,000", "Rs. 50,000", "Rs. 100,000"]
+        chips = []
         return ProgressiveQuestion(
             primary_field="amount",
             question_text=q_text,
@@ -251,21 +251,29 @@ def author_single_focused_question(
     if field_to_ask in ("payment_channel", "payment_method", "payment_type", "settlement_position"):
         if amt and amt > 50000.0:
             q_text = (
-                f"The transaction amount is **Rs. {amt:,.0f}**, which exceeds the PKR 50,000 cash limit under Section 73. "
-                "To safeguard tax deductibility under Section 21(l), corporate payments are typically made via "
-                "**Bank Transfer / Crossed Cheque**. Which payment method was used?"
+                f"How was **Rs. {amt:,.0f}** paid for **{item_desc}**? "
+                "Amounts over PKR 50,000 should use banking channels under Section 73 for tax deductibility."
             )
             chips = [
                 "Bank Transfer (Recommended)",
                 "Crossed Cheque",
-                "Cash in Hand (Acknowledge Risk)",
+                "Card / Mobile Wallet",
+                "Cash in Hand (Tax Risk > PKR 50k)",
                 "On Credit (Pay Later)",
+                "Partial / Split",
             ]
             default_val = "bank_transfer"
         else:
             amt_str = f" of Rs. {amt:,.0f}" if amt else ""
             q_text = f"How was the payment{amt_str} settled for **{item_desc}**?"
-            chips = ["Cash in Hand", "Bank Transfer", "On Credit (Pay Later)"]
+            chips = [
+                "Cash in Hand",
+                "Bank Transfer / Online",
+                "Cheque",
+                "Card / Mobile Wallet",
+                "On Credit (Pay Later)",
+                "Partial / Split",
+            ]
             default_val = "cash"
 
         return ProgressiveQuestion(
