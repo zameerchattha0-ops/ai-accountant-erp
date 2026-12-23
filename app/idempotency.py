@@ -59,6 +59,8 @@ FINANCIAL_MUTATION_TOOLS = frozenset({
     "register_fixed_asset",
     "dispose_fixed_asset",
     "record_asset_depreciation",
+    "revalue_fixed_asset",
+    "impair_fixed_asset",
     "record_loan",
     "record_loan_repayment",
     "record_loan_restructure",

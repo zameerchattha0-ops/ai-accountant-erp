@@ -6939,3 +6939,130 @@ register(
     args_model=DiscoverErpCapabilitiesArgs,
     description="Real-time live discovery of all registered ERP tools, their latest Python parameter schemas, ERP modules/sections, and live FastAPI HTTP endpoints filtered by section/task query.",
 )
+
+
+# ===================================================================
+# IFRS / IAS AGENTIC COA RESOLVER & SUB-LEDGER TOOLS (MIGRATION 111)
+# ===================================================================
+
+
+class EnsureIfrsAccountsArgs(BaseModel):
+    account_keys: Optional[List[str]] = Field(
+        default=None,
+        description="Canonical IFRS account keys to ensure exist (e.g. revaluation_surplus, biological_assets, rou_asset, lease_liability, provision_liability, contract_liability).",
+    )
+    scenario_key: Optional[str] = Field(
+        default=None,
+        description="IFRS RAG scenario_key to automatically resolve all required ledger accounts for.",
+    )
+    create_missing: bool = Field(
+        default=True,
+        description="When true, creates any missing IFRS parent section heading and postable leaf account.",
+    )
+
+
+class RevalueFixedAssetArgs(BaseModel):
+    asset_id: Optional[str] = Field(default=None, description="UUID of the fixed asset.")
+    asset_name: Optional[str] = Field(default=None, description="Name or code of the fixed asset.")
+    new_fair_value: float = Field(..., description="New appraised fair value under IAS 16.31.")
+    transaction_date: Optional[str] = Field(default=None, description="Revaluation date (YYYY-MM-DD).")
+    notes: Optional[str] = Field(default=None, description="Valuer reference or notes.")
+
+
+class ImpairFixedAssetArgs(BaseModel):
+    asset_id: Optional[str] = Field(default=None, description="UUID of the fixed asset.")
+    asset_name: Optional[str] = Field(default=None, description="Name or code of the fixed asset.")
+    recoverable_amount: float = Field(..., description="Higher of FVLCD and VIU under IAS 36.18.")
+    transaction_date: Optional[str] = Field(default=None, description="Impairment date (YYYY-MM-DD).")
+    cgu_name: Optional[str] = Field(default=None, description="Optional Cash-Generating Unit name.")
+    notes: Optional[str] = Field(default=None, description="Impairment indicator or notes.")
+
+
+class RecordIfrsSubledgerEntryArgs(BaseModel):
+    table: str = Field(..., description="Target sub-ledger table: biological_assets, leases, provisions, or contract_balances.")
+    payload: Dict[str, Any] = Field(..., description="Schema-validated column values for the sub-ledger row.")
+    auto_provision_accounts: bool = Field(default=True, description="Automatically create required IFRS GL accounts if missing.")
+
+
+class RecordFinancialDisclosureArgs(BaseModel):
+    standard: str = Field(..., description="IFRS/IAS standard code e.g. 'IAS 10', 'IAS 37', 'IAS 41'.")
+    disclosure_type: str = Field(..., description="NON_ADJUSTING_EVENT, CONTINGENT_LIABILITY, CONTINGENT_ASSET, GOING_CONCERN, FAIR_VALUE_NOTE, ESTIMATE_CHANGE, or OTHER.")
+    title: str = Field(..., description="Short disclosure title.")
+    description: str = Field(..., description="Plain-English note disclosure text.")
+    reporting_period_end: Optional[str] = Field(default=None, description="YYYY-MM-DD reporting period end.")
+    event_date: Optional[str] = Field(default=None, description="YYYY-MM-DD event date.")
+    estimated_amount: Optional[float] = Field(default=None, description="Estimated financial effect if known.")
+    is_material: bool = Field(default=True, description="Whether the event is material.")
+    journal_entry_id: Optional[str] = Field(default=None, description="Optional linked journal UUID.")
+
+
+async def _ensure_ifrs_accounts(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import ifrs_coa_resolver
+
+    data = await ifrs_coa_resolver.ensure_ifrs_accounts(organization_id, **kw)
+    return ToolResult(tool_name="ensure_ifrs_accounts", success=True, data=data)
+
+
+async def _revalue_fixed_asset(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import ifrs_subledger_service
+
+    data = await ifrs_subledger_service.revalue_fixed_asset(organization_id, **kw)
+    return ToolResult(tool_name="revalue_fixed_asset", success=True, data=data)
+
+
+async def _impair_fixed_asset(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import ifrs_subledger_service
+
+    data = await ifrs_subledger_service.impair_fixed_asset(organization_id, **kw)
+    return ToolResult(tool_name="impair_fixed_asset", success=True, data=data)
+
+
+async def _record_ifrs_subledger_entry(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import ifrs_subledger_service
+
+    data = await ifrs_subledger_service.record_ifrs_subledger_entry(organization_id, **kw)
+    return ToolResult(tool_name="record_ifrs_subledger_entry", success=True, data=data)
+
+
+async def _record_financial_disclosure(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import ifrs_subledger_service
+
+    data = await ifrs_subledger_service.record_financial_disclosure(organization_id, **kw)
+    return ToolResult(tool_name="record_financial_disclosure", success=True, data=data)
+
+
+register(
+    "ensure_ifrs_accounts",
+    handler=_ensure_ifrs_accounts,
+    read_only=False,
+    args_model=EnsureIfrsAccountsArgs,
+    description="Agentic dependency resolver: checks the org COA and auto-creates missing IFRS/IAS parent section headings and leaf postable accounts (tagged with statement_section and ifrs_tag) for IAS 16, IAS 36, IAS 41, IAS 2, IFRS 16, IFRS 15, IAS 37, and IAS 20.",
+)
+register(
+    "revalue_fixed_asset",
+    handler=_revalue_fixed_asset,
+    read_only=False,
+    args_model=RevalueFixedAssetArgs,
+    description="Revalue a fixed asset under IAS 16.39-40: auto-provisions Revaluation Surplus (OCI_EQUITY) / Deficit accounts if missing, posts balanced GL journal, logs asset_transactions(REVALUATION), and updates fixed_assets.",
+)
+register(
+    "impair_fixed_asset",
+    handler=_impair_fixed_asset,
+    read_only=False,
+    args_model=ImpairFixedAssetArgs,
+    description="Record an IAS 36 impairment loss (OCI revaluation surplus first, excess to P&L): auto-provisions Accumulated Impairment & Impairment Loss accounts, posts balanced GL journal, logs asset_transactions(IMPAIRMENT), and updates fixed_assets.",
+)
+register(
+    "record_ifrs_subledger_entry",
+    handler=_record_ifrs_subledger_entry,
+    read_only=False,
+    args_model=RecordIfrsSubledgerEntryArgs,
+    description="Insert a schema-validated sub-ledger row into biological_assets (IAS 41), leases (IFRS 16), provisions (IAS 37), or contract_balances (IFRS 15), auto-provisioning required IFRS GL accounts.",
+)
+register(
+    "record_financial_disclosure",
+    handler=_record_financial_disclosure,
+    read_only=False,
+    args_model=RecordFinancialDisclosureArgs,
+    description="Record an IAS 10 non-adjusting event, IAS 37 contingent liability/asset, or IAS 41.54 disclosure note in financial_disclosures.",
+)
