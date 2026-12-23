@@ -388,5 +388,8 @@ def test_the_questionnaire_chips_follow_the_intent_aware_text() -> None:
     qn2 = build_questionnaire(["transaction_nature"], [bank_q], intent="record_purchase")
     spec2 = next(q for q in qn2.questions if q.field == "transaction_nature")
     assert [o[1] for o in spec2.options] == [
-        "Fixed asset", "Inventory (resale stock)", "Consumable / expense", "Service",
+        "Fixed Asset (long-term use, depreciated)",
+        "Inventory (bought for resale)",
+        "Operating Expense (used up now)",
+        "Service (work or fee)",
     ]

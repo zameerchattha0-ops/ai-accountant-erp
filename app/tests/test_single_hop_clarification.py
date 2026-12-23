@@ -5,7 +5,7 @@ Guarantees Turn 2 clarification answers execute directly in <500ms without resta
 
 import uuid
 import pytest
-from app.models.schemas import ExecutionStatus, ToolCall, ToolResult
+from app.models.schemas import AgentResponse, ExecutionStatus, ToolCall, ToolResult
 from app.auth import AuthContext
 import app.agent as agent_mod
 
@@ -391,12 +391,23 @@ async def test_single_hop_financial_expense_with_date_and_payment_in_one_turn(mo
     async def fake_log_step(sid, step_type, data):
         pass
 
+    deferred_calls = []
+
+    async def fake_execute(**kwargs):
+        deferred_calls.append(kwargs)
+        return AgentResponse(
+            status=ExecutionStatus.AWAITING_CONFIRMATION,
+            confirmation_required=True,
+            summary="Confirm expense Rs. 3,500.00 (AC repair, Cash)",
+        )
+
     monkeypatch.setattr(agent_mod, "fetch_one", fake_fetch_one)
     monkeypatch.setattr(agent_mod, "resolve_clarification", fake_resolve_clarification)
     monkeypatch.setattr(agent_mod, "get_clarification_history", fake_get_clarification_history)
     monkeypatch.setattr("app.tool_router.route_tool_call", fake_route_tool_call)
     monkeypatch.setattr(agent_mod, "_update_status", fake_update_status)
     monkeypatch.setattr(agent_mod, "_log_step", fake_log_step)
+    monkeypatch.setattr(agent_mod, "execute", fake_execute)
 
     resp = await agent_mod.resume_with_clarification(
         session_id=session_id,
@@ -406,12 +417,13 @@ async def test_single_hop_financial_expense_with_date_and_payment_in_one_turn(mo
         auth=AuthContext(user_id=user_id, organization_id=org_id, role_code="admin", role_permissions=[]),
     )
 
-    assert resp.status == ExecutionStatus.COMPLETED
-    assert len(executed_calls) == 1
-    assert executed_calls[0].tool_name == "create_expense"
-    assert executed_calls[0].arguments["subtotal"] == 3500.0
-    assert executed_calls[0].arguments["payment_mode"] == "CASH"
-    assert "Expense Recorded" in resp.summary
+    # create_expense posts directly to the GL, so single-hop defers to execute()
+    # for Phase 5 user confirmation instead of posting silently.
+    assert resp.status == ExecutionStatus.AWAITING_CONFIRMATION
+    assert resp.confirmation_required is True
+    assert executed_calls == []
+    assert len(deferred_calls) == 1
+    assert deferred_calls[0]["user_message"] == "Paid 3500 for ac repair"
 
 
 @pytest.mark.asyncio

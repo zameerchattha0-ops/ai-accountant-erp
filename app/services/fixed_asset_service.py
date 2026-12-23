@@ -559,9 +559,9 @@ async def _resolve_cash_account(
         organization_id, account_type="ASSET", limit=100
     )
     all_parent_ids = {
-        str(a.get("parent_account_id"))
+        str(a.get("parent_account_id") or a.get("parent_id"))
         for a in (accounts or [])
-        if a.get("parent_account_id")
+        if a.get("parent_account_id") or a.get("parent_id")
     }
     matches = [
         a
@@ -577,13 +577,7 @@ async def _resolve_cash_account(
             for x in _CASH_LEDGER_EXCLUDE
         )
     ]
-    if len(matches) == 1:
-        return matches[0]
-    exact = [
-        a for a in matches
-        if str(a.get("name") or "").strip().lower() in ("cash", "cash on hand", "cash in hand")
-    ]
-    return exact[0] if len(exact) == 1 else None
+    return matches[0] if len(matches) == 1 else None
 
 
 async def _resolve_settlement_account(
