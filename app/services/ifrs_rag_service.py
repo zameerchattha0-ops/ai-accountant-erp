@@ -280,6 +280,39 @@ def format_cards_for_prompt(
     return "\n".join(lines)
 
 
+async def fetch_ifrs_prompt_guidance(
+    query: str,
+    *,
+    org_context: str = "",
+    standards: Optional[Sequence[str]] = None,
+    top_k: int = 4,
+    max_chars: int = 3200,
+    timeout: float = 3.0,
+    use_embeddings: bool = True,
+) -> tuple[str, List[str]]:
+    """Fail-safe helper returning (formatted_guidance_text, standards_list) for LLM prompts."""
+    if not (query or "").strip():
+        return "", []
+    try:
+        cards = await asyncio.wait_for(
+            retrieve_ifrs_knowledge(
+                query,
+                standards=standards,
+                org_context=org_context,
+                top_k=top_k,
+                use_embeddings=use_embeddings,
+                allow_local_fallback=True,
+            ),
+            timeout=timeout,
+        )
+        if not cards:
+            return "", []
+        return format_cards_for_prompt(cards, max_chars=max_chars), multi_standard_summary(cards)
+    except Exception as exc:  # noqa: BLE001 - never block agent execution on RAG lookup
+        log.warning("ifrs_rag.prompt_guidance_skipped", error=str(exc)[:160])
+        return "", []
+
+
 def sync_cards_to_db(
     cards: Sequence[Dict[str, Any]],
     *,

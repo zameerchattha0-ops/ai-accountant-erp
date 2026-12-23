@@ -116,3 +116,95 @@ class TestEmbeddingsNormalization:
         vec = embed_text("IAS 41 bearer plant", task_type="RETRIEVAL_DOCUMENT", dimensions=1536, genai_client=fake_client)
         assert vec is not None
         assert round(sum(x * x for x in vec), 6) == 1.0
+
+
+class TestPhase2PromptWiring:
+    @pytest.mark.asyncio
+    async def test_fetch_ifrs_prompt_guidance_returns_multi_standard_block(self):
+        from app.services.ifrs_rag_service import fetch_ifrs_prompt_guidance
+
+        block, stds = await fetch_ifrs_prompt_guidance(
+            "planted mango orchard saplings and received provincial subsidy",
+            use_embeddings=False,
+            top_k=4,
+        )
+        assert "VERIFIED IFRS / IAS TREATMENT GUIDANCE" in block
+        assert "\u2014" not in block and "\u2013" not in block
+        assert "IAS 41" in stds and "IAS 16" in stds
+
+    @pytest.mark.asyncio
+    async def test_contextual_nature_injects_rag_into_llm_prompt(self, monkeypatch):
+        from app.config import get_settings
+        from app.contextual_nature import classify_contextual_nature
+
+        captured = {}
+
+        class _CaptureClient:
+            async def generate_text_light(self, prompt: str):
+                captured["prompt"] = prompt
+                return (
+                    '{"nature":"FIXED_ASSET","standard":"IAS 16","confidence":0.95,'
+                    '"requires_clarification":false,"is_capitalized":true,'
+                    '"reasoning":"Bearer plant orchard under IAS 16."}'
+                )
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "llm_contextual_nature_enabled", True)
+        await classify_contextual_nature(
+            query="planted mango orchard saplings and received provincial subsidy",
+            org_profile={"name": "Farm", "business_type": "AGRICULTURE"},
+            catalog_items=[],
+            asset_items=[],
+            client=_CaptureClient(),
+        )
+        assert "VERIFIED IFRS / IAS TREATMENT GUIDANCE" in captured["prompt"]
+        assert "Bearer Plants" in captured["prompt"]
+
+    @pytest.mark.asyncio
+    async def test_questionnaire_authoring_injects_ifrs_guidance(self):
+        import json
+        from app.questionnaire import author_questionnaire
+
+        captured = {}
+
+        class _CaptureClient:
+            async def generate_text_light(self, prompt: str):
+                captured["prompt"] = prompt
+                return json.dumps({
+                    "intro": "Need one quick detail to classify this generator work.",
+                    "questions": [{
+                        "field": "transaction_purpose",
+                        "kind": "choice",
+                        "question": "Does this generator overhaul restore normal running condition or extend its useful life?",
+                        "options": [
+                            {"value": "EXPENSE", "label": "Routine repair (Operating Expense)"},
+                            {"value": "CAPITALIZE", "label": "Major overhaul extending life (Fixed Asset)"},
+                        ],
+                        "answer_hint": "repair or overhaul",
+                        "why": "Decides expense vs asset.",
+                    }],
+                })
+
+        q = await author_questionnaire(
+            client=_CaptureClient(),
+            user_request="generator overhaul for 25000",
+            intent="record_expense",
+            missing_fields=["transaction_purpose"],
+        )
+        assert q is not None
+        assert "IFRS_TREATMENT_GUIDANCE" in captured["prompt"]
+        assert "Routine Repair & Maintenance vs Capital Overhaul" in captured["prompt"]
+
+    def test_llm_classification_build_prompt_includes_ifrs_guidance(self):
+        from app.llm_classification import CandidateSet, build_prompt
+
+        prompt = build_prompt(
+            intent="record_purchase",
+            entities={"item_description": "mango saplings"},
+            message="planted mango orchard saplings",
+            nature_hint=None,
+            candidates=CandidateSet(accounts=[{"id": "a1", "code": "1510", "name": "Bearer Plants", "account_type": "ASSET"}]),
+            ifrs_guidance="VERIFIED IFRS / IAS TREATMENT GUIDANCE:\n- IAS 41 / IAS 16 Bearer Plants",
+        )
+        assert "VERIFIED IFRS / IAS TREATMENT GUIDANCE:" in prompt
+        assert prompt.index("VERIFIED IFRS / IAS TREATMENT GUIDANCE:") < prompt.index("CANDIDATES (id | code")

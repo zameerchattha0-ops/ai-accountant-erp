@@ -637,6 +637,7 @@ async def classify_contextual_nature(
     *,
     client: Any = None,
     timeout: Optional[float] = None,
+    ifrs_guidance: str = "",
 ) -> ContextualNatureResult:
     """Classify the accounting nature using the 4-Dimensional Convergence Engine.
 
@@ -685,15 +686,30 @@ async def classify_contextual_nature(
         item_text = _extract_item_text(query, preliminary)
         total_amount, quantity, single_amount = _extract_amount_and_quantity(query, preliminary)
 
+        rag_block = (ifrs_guidance or "").strip()
+        if not rag_block:
+            from app.services.ifrs_rag_service import fetch_ifrs_prompt_guidance
+
+            _org_hint = f"{org_profile.get('business_type', '')} {org_profile.get('industry', '')}".strip()
+            rag_block, _ = await fetch_ifrs_prompt_guidance(
+                f"{query} {item_text}".strip(),
+                org_context=_org_hint,
+                top_k=4,
+                max_chars=2600,
+                timeout=3.0,
+            )
+        rag_section = f"{rag_block}\n\n" if rag_block else ""
+
         prompt = (
             "YOU ARE THE SENIOR CHARTERED ACCOUNTANT (FCA) & FINANCIAL CONTROLLER.\n"
-            "Apply the 4-Dimensional Convergence Engine (IAS 16 vs IAS 2 vs IAS 1) to determine the "
+            "Apply the 4-Dimensional Convergence Engine (IAS 16 vs IAS 2 vs IAS 1 vs IAS 41) to determine the "
             "economic nature and accounting treatment for this acquisition.\n\n"
             f"RAW TRANSACTION QUERY: {query}\n"
             f"ORGANIZATION PROFILE: {json.dumps(org_profile, default=str)}\n"
             f"CATALOG PRODUCTS (Resale Inventory): {len(catalog_items)} registered products\n"
             f"FIXED ASSET REGISTER (PPE): {len(asset_items)} asset classes\n"
             f"PRELIMINARY CONTEXT: {json.dumps(preliminary or {}, default=str)}\n\n"
+            f"{rag_section}"
             "MANDATORY ACCOUNTING SPECIFICATIONS:\n"
             "1. Extract the clean item description and economic outlay directly from the raw transaction query.\n"
             "2. There is NO fixed PKR capitalization threshold. Decide capitalization vs expense strictly "

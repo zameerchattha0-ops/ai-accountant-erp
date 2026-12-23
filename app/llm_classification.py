@@ -265,6 +265,7 @@ def build_prompt(
     nature_hint: Optional[str],
     candidates: CandidateSet,
     org_context: str = "",
+    ifrs_guidance: str = "",
 ) -> str:
     """The fixed-format decision request (facts + candidates + contract)."""
     facts = {
@@ -294,6 +295,13 @@ def build_prompt(
         "",
         "NATURE VOCABULARY:",
         _NATURE_DEFS,
+    ]
+    if ifrs_guidance and ifrs_guidance.strip():
+        lines += [
+            "",
+            ifrs_guidance.strip(),
+        ]
+    lines += [
         "",
         "CANDIDATES (id | code | name | account_type) — pick at most one:",
     ]
@@ -687,6 +695,7 @@ async def decide(
     client: Any = None,
     timeout: Optional[float] = None,
     org_context: str = "",
+    ifrs_guidance: str = "",
 ) -> Optional[TransactionClassification]:
     """The full decision round-trip — CALL 2 (ACCOUNTING DECISION).
 
@@ -715,10 +724,22 @@ async def decide(
             from app.ai_orchestrator import get_client
 
             client = get_client()
+        rag_block = (ifrs_guidance or "").strip()
+        if not rag_block and (message or "").strip():
+            from app.services.ifrs_rag_service import fetch_ifrs_prompt_guidance
+
+            rag_block, _ = await fetch_ifrs_prompt_guidance(
+                str(message or ""),
+                org_context=org_context,
+                top_k=4,
+                max_chars=2600,
+                timeout=3.0,
+            )
         prompt = build_prompt(
             intent=intent, entities=entities, message=message,
             nature_hint=nature_hint, candidates=candidates,
             org_context=org_context,
+            ifrs_guidance=rag_block,
         )
         raw = await asyncio.wait_for(
             client.generate_text_light(prompt=prompt),

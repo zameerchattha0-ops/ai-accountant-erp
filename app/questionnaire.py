@@ -1276,6 +1276,7 @@ def _authored_questionnaire_prompt(
     today: str = "",
     classification: Optional[Any] = None,
     org_context: str = "",
+    ifrs_guidance: str = "",
 ) -> str:
     """Assemble the authoring prompt (request + facts + vocabulary)."""
     vocabulary = []
@@ -1309,6 +1310,11 @@ def _authored_questionnaire_prompt(
             _system["NATURE"] = _nature
     if _system:
         payload["SYSTEM_CONTEXT"] = _system
+    if ifrs_guidance and ifrs_guidance.strip():
+        # Phase 2 IFRS/IAS Hybrid RAG guidance: grounds non-accountant
+        # clarification questions in verified multi-standard boundaries
+        # (e.g. IAS 41 bearer plant vs IAS 16 vs IAS 2 harvest transfer).
+        payload["IFRS_TREATMENT_GUIDANCE"] = ifrs_guidance.strip()
     return (
         f"{_AUTHORED_QUESTIONNAIRE_PROMPT}\n"
         "FIELD_VOCABULARY (the only allowed field names):\n"
@@ -1350,6 +1356,7 @@ async def author_questionnaire(
     today: str = "",
     classification: Optional[Any] = None,
     org_context: str = "",
+    ifrs_guidance: str = "",
 ) -> Optional[Questionnaire]:
     """The provider WRITES the questionnaire for the open material gaps.
 
@@ -1360,6 +1367,17 @@ async def author_questionnaire(
     """
     if client is None or not list(missing_fields or ()):
         return None
+    rag_block = (ifrs_guidance or "").strip()
+    if not rag_block and (user_request or "").strip():
+        from app.services.ifrs_rag_service import fetch_ifrs_prompt_guidance
+
+        rag_block, _ = await fetch_ifrs_prompt_guidance(
+            user_request,
+            org_context=org_context,
+            top_k=4,
+            max_chars=2400,
+            timeout=3.0,
+        )
     prompt = _authored_questionnaire_prompt(
         user_request=user_request,
         intent=intent,
@@ -1369,6 +1387,7 @@ async def author_questionnaire(
         today=today,
         classification=classification,
         org_context=org_context,
+        ifrs_guidance=rag_block,
     )
     try:
         raw = await client.generate_text_light(prompt=prompt)
