@@ -363,32 +363,12 @@ def rule_based_nature(
     if _hit(_DURABLE_GOODS):
         return None, "LOW"  # durable ambiguity → business context / COA mapping or clarify
 
-    # 7. Unknown items: the conservative default is operating-expense ONLY
-    #    for immaterial amounts (everyday unmapped items are never quizzed).
-    #    A MATERIAL amount on an item no rule recognises is exactly where
-    #    auto-expense fails at scale — a multi-national business deals in
-    #    thousands of item types across hundreds of trades, and a keyword
-    #    vocabulary can never be exhaustive.  The AMOUNT decides skepticism:
-    #    at or above the org's capitalization threshold the nature decision
-    #    must be ASKED (fixed asset / inventory / expense / prepaid),
-    #    never guessed.
-    from app.reasoning import CAPITAL_AMOUNT_THRESHOLD
-
-    try:
-        threshold = float(
-            entities.get("capitalization_threshold")
-            or CAPITAL_AMOUNT_THRESHOLD
-        )
-    except (TypeError, ValueError):
-        threshold = CAPITAL_AMOUNT_THRESHOLD
-    amount = entities.get("amount")
-    try:
-        material = amount is not None and float(amount) >= threshold
-    except (TypeError, ValueError):
-        material = False
-    if material:
-        return None, "MEDIUM"  # material-unknown → ASK (skips loose COA mapping)
-    return OPERATING_EXPENSE, "MEDIUM"
+    # 7. Unknown items: do NOT decide by a PKR capitalization threshold.
+    #    A large expense must never be forced into PPE just for exceeding
+    #    PKR 50,000, and a small overhaul must never be auto-expensed just
+    #    for being under PKR 50,000.  Genuinely unrecognised items ask based
+    #    on actual economic substance and context.
+    return None, "MEDIUM"  # unknown item -> ASK / let LLM resolve from context
 
 
 def _classification_question(classification: TransactionClassification) -> str:

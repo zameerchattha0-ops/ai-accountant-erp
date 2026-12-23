@@ -272,10 +272,9 @@ def generate_consultative_advisory(
         headline = "IAS 16 Capitalization vs Operating Expense"
         advisory_md = (
             "Under **IAS 16 (Property, Plant and Equipment)**, an expenditure is capitalized on the Balance Sheet if:\n\n"
-            "1. **Probable Economic Inflow**: It is probable that future economic benefits associated with the asset will flow to the entity over **more than 1 financial period (> 1 year)**.\n"
+            "1. **Probable Economic Inflow**: It is probable that future economic benefits associated with the asset or overhaul will flow to the entity over **more than 1 financial period (> 1 year)**.\n"
             "2. **Reliable Measurement**: The cost can be measured reliably.\n"
-            "3. **Capitalization Materiality Threshold**: Material capital assets (e.g. laptops, servers, vehicles, furniture usually > PKR 25,000–50,000) are capitalized and depreciated.\n\n"
-            "Expenditures on minor consumables, software subscriptions, routine repairs, and maintenance must be **expensed immediately** in the Profit & Loss statement."
+            "3. **No Fixed PKR Threshold**: Capitalization depends on actual economic substance and context, not amount. Routine repairs/maintenance and consumables are **expensed immediately** even if large, while life-extending overhauls/upgrades are capitalized even if small."
         )
         rec = f"If **{item_desc}** will be used for over 1 year and represents substantial value, capitalize as a Fixed Asset."
         bridge = f"Returning to your draft: How would you like to treat **{item_desc}**?"

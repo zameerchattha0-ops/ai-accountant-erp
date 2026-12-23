@@ -169,9 +169,10 @@ _ACCOUNT_TAXONOMY = {
     },
 }
 
-# Capitalization threshold per IAS 16 & Section 2.3 of Accounting Specifications
-CAPITALIZATION_SINGLE_ITEM_THRESHOLD = 50000.0
-CAPITALIZATION_AGGREGATE_BLOCK_THRESHOLD = 100000.0
+# Deprecated: capitalization is decided by IAS 16 substance & context,
+# NOT by a fixed PKR amount threshold.
+CAPITALIZATION_SINGLE_ITEM_THRESHOLD = 0.0
+CAPITALIZATION_AGGREGATE_BLOCK_THRESHOLD = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -433,36 +434,25 @@ def _classify_nature_and_category(
     """
     desc_lower = description.lower()
 
-    # 1. Computer Equipment
+    # 0. Minor IT / office accessories & consumables (always operating expense)
+    if any(k in desc_lower for k in ("mouse", "keyboard", "cable", "adapter", "usb", "dongle", "toner", "cartridge", "paper", "stationery")):
+        t = _ACCOUNT_TAXONOMY["supplies"]
+        return "Office Supplies", "OPERATING_EXPENSE", False, False, t["account_code"], t["account_name"], t["ifrs_standard"]
+
+    # 1. Computer Equipment (classified by durable substance, not PKR threshold)
     if any(k in desc_lower for k in ("laptop", "computer", "macbook", "pc", "server", "workstation", "monitor", "display")):
-        total_cost = amount
-        # Capitalization check: >= 50,000 or bulk >= 100,000
-        if total_cost >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD or (quantity > 1 and total_cost >= CAPITALIZATION_AGGREGATE_BLOCK_THRESHOLD):
-            t = _ACCOUNT_TAXONOMY["computer"]
-            return t["category"], t["nature"], True, False, t["account_code"], t["account_name"], t["ifrs_standard"]
-        else:
-            t = _ACCOUNT_TAXONOMY["supplies"]
-            return "Computer Supplies", "OPERATING_EXPENSE", False, False, t["account_code"], t["account_name"], t["ifrs_standard"]
+        t = _ACCOUNT_TAXONOMY["computer"]
+        return t["category"], t["nature"], True, False, t["account_code"], t["account_name"], t["ifrs_standard"]
 
-    # 2. Furniture & Fixtures
+    # 2. Furniture & Fixtures (classified by durable substance, not PKR threshold)
     if any(k in desc_lower for k in ("desk", "chair", "table", "sofa", "furniture", "fixture", "cabinet", "shelf", "workstation table")):
-        total_cost = amount
-        if total_cost >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD or (quantity > 1 and total_cost >= CAPITALIZATION_AGGREGATE_BLOCK_THRESHOLD):
-            t = _ACCOUNT_TAXONOMY["furniture"]
-            return t["category"], t["nature"], True, False, t["account_code"], t["account_name"], t["ifrs_standard"]
-        else:
-            t = _ACCOUNT_TAXONOMY["supplies"]
-            return "Office Supplies", "OPERATING_EXPENSE", False, False, t["account_code"], t["account_name"], t["ifrs_standard"]
+        t = _ACCOUNT_TAXONOMY["furniture"]
+        return t["category"], t["nature"], True, False, t["account_code"], t["account_name"], t["ifrs_standard"]
 
-    # 3. Machinery & Equipment
+    # 3. Machinery & Equipment (classified by durable substance, not PKR threshold)
     if any(k in desc_lower for k in ("machinery", "machine", "generator", "air conditioner", "ac unit", "plant", "ups inverter")):
-        total_cost = amount
-        if total_cost >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD:
-            t = _ACCOUNT_TAXONOMY["machinery"]
-            return t["category"], t["nature"], True, False, t["account_code"], t["account_name"], t["ifrs_standard"]
-        else:
-            t = _ACCOUNT_TAXONOMY["repairs"]
-            return t["category"], t["nature"], False, False, t["account_code"], t["account_name"], t["ifrs_standard"]
+        t = _ACCOUNT_TAXONOMY["machinery"]
+        return t["category"], t["nature"], True, False, t["account_code"], t["account_name"], t["ifrs_standard"]
 
     # 4. Vehicles
     if any(k in desc_lower for k in ("car", "vehicle", "van", "truck", "motorcycle", "bike")):
@@ -935,7 +925,7 @@ def _disaggregate_deterministic(
         )
         line_items.append(item)
 
-        if is_fa and amount >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD:
+        if is_fa:
             fixed_asset_registrations.append({
                 "asset_name": format_item_with_quantity(formatted_desc, qty),
                 "cost": amount,
@@ -971,7 +961,7 @@ def _disaggregate_deterministic(
                 ifrs_standard=ifrs_std,
             )
             line_items.append(item)
-            if is_fa and amount >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD:
+            if is_fa:
                 fixed_asset_registrations.append({
                     "asset_name": format_item_with_quantity(formatted_desc, qty),
                     "cost": amount,
@@ -1089,7 +1079,7 @@ async def disaggregate_conversational_items(
             "   - amount: total line amount in PKR\n"
             "   - unit_price: unit price (amount / quantity)\n"
             "   - nature: FIXED_ASSET | INVENTORY | OPERATING_EXPENSE | CONSUMABLE | SERVICE\n"
-            "   - is_fixed_asset: true ONLY for durable multi-year assets meeting IAS 16 criteria (tractors, machinery, vehicles, computers, furniture >= PKR 50,000 single or >= PKR 100,000 bulk). Consumables, agricultural inputs, and raw materials (urea, fertilizer, seeds, pesticides, diesel, animal feed, grain, wheat, medicines, fabric, packaging) are NEVER fixed assets regardless of total amount — classify them as INVENTORY or CONSUMABLE / OPERATING_EXPENSE.\n"
+            "   - is_fixed_asset: true ONLY for durable multi-year assets meeting IAS 16 economic substance (>12 months useful life, future economic benefits; NO numeric PKR threshold applies). Consumables, minor accessories, routine repairs, agricultural inputs, and raw materials (urea, fertilizer, seeds, pesticides, diesel, animal feed, grain, wheat, medicines, fabric, packaging, paper, toner, mouse, keyboard, cables) are NEVER fixed assets regardless of total amount; classify them as INVENTORY or CONSUMABLE / OPERATING_EXPENSE.\n"
             "   - is_inventory: true if held for resale or farm/production input stock under IAS 2 (e.g. fertilizer, seeds, wheat, raw materials, merchandise)\n"
             "   - category: Accounting Category (e.g. 'Furniture & Fixtures', 'Computer Equipment', 'Office Supplies')\n"
             "   - account_code: standard 4-digit code (e.g. 1510, 1520, 6140, 1200)\n"
@@ -1180,7 +1170,7 @@ async def disaggregate_conversational_items(
                     )
                     line_items.append(item)
 
-                    if is_fa and amt >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD:
+                    if is_fa:
                         fixed_asset_registrations.append({
                             "asset_name": format_item_with_quantity(desc, qty),
                             "cost": amt,

@@ -147,33 +147,33 @@ async def test_arithmetic_imbalance_detection():
 
 @pytest.mark.asyncio
 async def test_capitalization_threshold_boundaries():
-    """Verify IAS 16 vs IAS 1 capitalization threshold rules:
+    """Verify IAS 16 substance classification (NO numeric PKR threshold):
 
-    - Single durable item >= 50,000 -> Capitalized (FIXED_ASSET).
-    - Single durable item < 50,000 -> Expense (OPERATING_EXPENSE).
-    - Bulk acquisition of furniture >= 100,000 -> Capitalized as aggregate asset block.
-    - Consumable supplies (paper) >= 50,000 -> NEVER capitalized.
+    - Minor accessory (computer mouse, Rs. 4,000) -> Expense (OPERATING_EXPENSE).
+    - Durable item (laptop, Rs. 35,000 or Rs. 85,000) -> Fixed Asset candidate regardless of amount.
+    - Bulk durable items (5 workstation tables) -> Fixed Asset candidate.
+    - Consumable supplies (paper, toners) >= 50,000 -> NEVER capitalized.
     """
-    # 1. Computer mouse for 4,000 (< 50k -> Expense)
+    # 1. Computer mouse (minor accessory -> Expense)
     msg1 = "Paid 4,000 for computer mouse via cash"
     res1 = await disaggregate_conversational_items(msg1, {})
     assert res1.line_items[0].is_fixed_asset is False
     assert res1.line_items[0].nature == "OPERATING_EXPENSE"
 
-    # 2. Executive laptop for 85,000 (>= 50k -> Fixed Asset)
-    msg2 = "Paid 85,000 for executive laptop via bank transfer"
+    # 2. Laptop under old 50k threshold (Rs. 35,000 -> still Fixed Asset by substance)
+    msg2 = "Paid 35,000 for office laptop via bank transfer"
     res2 = await disaggregate_conversational_items(msg2, {})
     assert res2.line_items[0].is_fixed_asset is True
     assert res2.line_items[0].nature == "FIXED_ASSET"
 
-    # 3. 5 workstation tables for 120,000 (Bulk aggregate >= 100k -> Capitalized)
+    # 3. 5 workstation tables for 120,000 -> Fixed Asset
     msg3 = "Paid 120,000: 5 workstation tables for 120,000 via bank transfer"
     res3 = await disaggregate_conversational_items(msg3, {})
     assert res3.line_items[0].is_fixed_asset is True
     assert res3.line_items[0].quantity == 5.0
     assert res3.line_items[0].unit_price == 24000.0
 
-    # 4. Consumable stationery for 60,000 (Never capitalized per IAS 1 / Sec 2.3)
+    # 4. Consumable stationery for 60,000 (Never capitalized per IAS 1)
     msg4 = "Paid 60,000 for paper reams and printer toners"
     res4 = await disaggregate_conversational_items(msg4, {})
     assert res4.line_items[0].is_fixed_asset is False

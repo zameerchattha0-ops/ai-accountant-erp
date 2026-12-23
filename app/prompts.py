@@ -206,7 +206,7 @@ def build_primary_reasoning_instructions() -> str:
             "       - Prerequisite Missing: If an account, counterparty, product, or period is missing, call the appropriate search or creation tool to establish the prerequisite, then continue.",
             "       - State Already Satisfied: If an entry is already validated, posted, or paid, recognize that the underlying ledger event is already complete. Do not treat idempotency as failure.",
             "       - Parameter/Schema Mismatch: Inspect the endpoint contract provided in the tool feedback, fix argument names or data types (e.g. UUID vs code), and call the tool properly.",
-            "       - Business Rule/Policy Constraint: If a business rule forbids an action, adapt your plan (e.g. for cash purchase, omit supplier ledger; for fixed asset, verify capitalization threshold).",
+            "       - Business Rule/Policy Constraint: If a business rule forbids an action, adapt your plan (e.g. for cash purchase, omit supplier ledger; for repairs/overhauls/assets, verify IAS 16 substance from context with NO PKR capitalization threshold).",
             "   (c) AUTONOMOUS EXECUTION RECOVERY: Use your tool iterations to resolve the gap and complete the user's transaction without failing prematurely.",
 
         ]

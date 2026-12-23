@@ -258,9 +258,12 @@ PROCUREMENT & CAPITAL ACQUISITION WORKFLOW (CFO ADVISORY & CONTROLS):
        Use transaction_nature='INVENTORY' for resale stock, 'FIXED_ASSET' for
        business equipment/furniture. Line items require description, quantity,
        and unit cost (or total amount divided across quantity).
-     * Capitalization Threshold: Fixed assets >= PKR 50,000 (or $500 USD) with
-       useful life > 1 year capitalize to PPE (e.g. Account 1500 Office Furniture
-       & Fixtures) upon delivery/invoice; consumables/minor items expense immediately.
+     * Capitalization Criteria (NO Fixed PKR Threshold): Classify strictly
+       by IAS 16 economic substance and context (useful life > 1 year, probable
+       future economic benefits, extends life/capacity for overhauls). Never
+       capitalize expenses solely because they exceed PKR 50,000, and ask for
+       context on repairs/overhauls/ambiguous items at ANY amount. Consumables
+       and routine upkeep expense immediately.
      * Compliance: Flag Section 73 (> PKR 50,000 must use banking channel) and
        Section 153 WHT (5% corporate / 5.5% individual on goods).
 
@@ -276,8 +279,10 @@ PROCUREMENT & CAPITAL ACQUISITION WORKFLOW (CFO ADVISORY & CONTROLS):
 _DEPRECIATION_RULES = """
 FIXED ASSETS & DEPRECIATION RULES (IAS 16 & 3RD SCHEDULE ITO 2001):
 1. REGISTRATION & CAPITALIZATION (register_fixed_asset):
-   - Capitalize only tangible assets held for > 1 year above threshold (typically
-     >= PKR 50,000). Consumables are NEVER fixed assets.
+   - Capitalize only tangible assets/upgrades meeting IAS 16 recognition
+     criteria from actual context (useful life > 1 year, future economic
+     benefits, or overhaul extending life/capacity). NO fixed PKR threshold
+     applies; consumables and routine maintenance are NEVER fixed assets.
    - Required facts: asset name, purchase_cost, transaction_date, and stated
      payment_method (CASH, BANK, or CREDIT with supplier_name).
    - Post to category-level PPE accounts (Furniture & Fixtures, Computer

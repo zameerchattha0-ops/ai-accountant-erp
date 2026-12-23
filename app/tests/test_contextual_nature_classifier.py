@@ -58,7 +58,7 @@ async def test_digital_creators_five_tables_fixed_asset():
     assert result.requires_clarification is False
     assert result.clarification_question is None
     assert result.is_capitalized is True
-    assert result.capitalization_threshold_applied == "BULK_GE_100K"
+    assert result.capitalization_threshold_applied == "IAS16_SUBSTANCE"
     assert "Digital Creators" in result.reasoning or "service" in result.reasoning.lower()
 
 
@@ -90,12 +90,13 @@ async def test_service_firm_single_expensive_laptop_capitalized():
     assert result.confidence >= 0.90
     assert result.requires_clarification is False
     assert result.is_capitalized is True
-    assert result.capitalization_threshold_applied == "SINGLE_ITEM_GE_50K"
+    assert result.capitalization_threshold_applied == "IAS16_SUBSTANCE"
 
 
 @pytest.mark.asyncio
-async def test_service_firm_low_value_chair_expensed():
-    """Service firm buying 1 office chair for Rs. 15,000 (< 50k single item, < 100k non-bulk)."""
+async def test_service_firm_durable_chair_capitalized_without_pkr_threshold():
+    """Service firm buying 1 durable office chair for Rs. 15,000 is classified by
+    IAS 16 substance (>12 months), NOT auto-expensed solely for being < 50k."""
     org_profile = {
         "name": "Pixel Studio",
         "business_type": "MARKETING_AGENCY",
@@ -111,12 +112,51 @@ async def test_service_firm_low_value_chair_expensed():
         preliminary=preliminary,
     )
 
-    assert result.nature == "OPERATING_EXPENSE"
-    assert result.standard == "IAS 1"
+    assert result.nature == "FIXED_ASSET"
+    assert result.standard == "IAS 16"
     assert result.confidence >= 0.85
     assert result.requires_clarification is False
-    assert result.is_capitalized is False
-    assert result.capitalization_threshold_applied == "DIRECT_EXPENSE_LT_50K"
+    assert result.is_capitalized is True
+    assert result.capitalization_threshold_applied == "IAS16_SUBSTANCE"
+
+
+@pytest.mark.asyncio
+async def test_repair_or_overhaul_always_asks_regardless_of_amount():
+    """Repairs/overhauls ask for IAS 16 context at ANY amount (< 50k or > 50k)."""
+    org_profile = {"name": "Apex Manufacturing", "business_type": "MANUFACTURING"}
+
+    small = await classify_contextual_nature(
+        query="Generator engine overhaul for Rs. 25,000",
+        org_profile=org_profile,
+        catalog_items=[],
+        asset_items=[],
+        preliminary={"item_name": "generator engine overhaul", "amount": 25000.0},
+    )
+    assert small.requires_clarification is True
+    assert small.confidence < 0.65
+    assert small.capitalization_threshold_applied == "CONTEXT_REQUIRED"
+    assert "repair" in small.clarification_question.lower()
+
+    large = await classify_contextual_nature(
+        query="Routine painting and office maintenance for Rs. 120,000",
+        org_profile=org_profile,
+        catalog_items=[],
+        asset_items=[],
+        preliminary={"item_name": "office maintenance", "amount": 120000.0},
+    )
+    assert large.requires_clarification is True
+    assert large.confidence < 0.65
+    assert large.capitalization_threshold_applied == "CONTEXT_REQUIRED"
+
+
+def test_reasoning_plausibility_and_purpose_ignore_pkr_threshold():
+    """Reasoning layer must judge capital plausibility by nature/context, not amount."""
+    from app.reasoning import _is_plausibly_capital, purpose_requires_capitalization_question
+
+    assert _is_plausibly_capital("generator overhaul", {"amount": 15000.0}) is True
+    assert _is_plausibly_capital("unknown consulting fee", {"amount": 250000.0}) is False
+    assert purpose_requires_capitalization_question("REPAIRS_MAINTENANCE", amount=15000.0) is True
+    assert purpose_requires_capitalization_question("REPAIRS_MAINTENANCE", amount=250000.0) is True
 
 
 @pytest.mark.asyncio

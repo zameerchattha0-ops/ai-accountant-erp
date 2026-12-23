@@ -91,10 +91,10 @@ class FieldResolutionState(str, Enum):
 # Item intake protocol — capital-vs-expense-vs-inventory decision tree
 # ---------------------------------------------------------------------------
 
-# Configurable capitalisation threshold: an item at or above this amount in
-# a purchase/sale request is treated as PLAUSIBLY capital (asking is cheap;
-# a wrong capitalisation or expense is not).
-CAPITAL_AMOUNT_THRESHOLD = 50_000.0
+# Deprecated: capitalization is decided by IAS 16 substance & context
+# (useful life > 12 months, future economic benefit, overhaul vs routine
+# repair), NOT by a fixed PKR amount threshold.
+CAPITAL_AMOUNT_THRESHOLD = 0.0
 
 # Durable/capital-goods indicators (kept in step with the classifier's
 # _DURABLE_GOODS vocabulary).
@@ -165,21 +165,19 @@ OPERATION_QUESTION = (
 def _is_plausibly_capital(
     item: str, entities: Dict[str, Any]
 ) -> bool:
-    """Deterministic capital-plausibility test (no DB, no LLM)."""
+    """Deterministic capital-plausibility test based on item/work nature, NOT amount."""
     text = str(item or "").lower()
     if any(k in text for k in _CAPITAL_ITEM_KEYWORDS):
         return True
-    # Standalone "ac"/"a/c"/"acs"/"hvac" are everyday durable abbreviations
-    # ("I buy 2 ac" is a capital candidate, NOT an assumed expense).
-    # Word-boundary regex — the substring keyword list above must never
-    # take bare "ac" (it would match "account", "trace", …).
     if re.search(r"\ba/?c\b|\bacs\b|hvac|air.?condition", text, re.I):
         return True
-    amount = entities.get("amount")
-    try:
-        return amount is not None and float(amount) >= CAPITAL_AMOUNT_THRESHOLD
-    except (TypeError, ValueError):
-        return False
+    if re.search(
+        r"\b(overhaul|refurbish\w*|renovat\w*|rebuild|rebuilt|upgrade|retrofit|major\s+repair)\b",
+        text,
+        re.I,
+    ):
+        return True
+    return False
 
 # ---------------------------------------------------------------------------
 # CA-GRADE NATURE/PURPOSE MATRIX (purpose -> nature -> info)
@@ -839,16 +837,8 @@ CAPITALIZATION_DECISION_QUESTION_SOFTWARE = (
 
 
 def capitalization_threshold_from_prefs(prefs: Optional[Dict[str, Any]]) -> float:
-    """The org's capitalization threshold (preference key
-    ``capitalization_threshold``) or the built-in default (50,000)."""
-    raw = (prefs or {}).get("capitalization_threshold")
-    if raw is None:
-        return 50_000.0
-    try:
-        value = float(str(raw).replace(",", "").strip())
-        return value if value > 0 else 50_000.0
-    except (TypeError, ValueError):
-        return 50_000.0
+    """Deprecated: numeric capitalization threshold removed in favor of context-based IAS 16 judgment."""
+    return 0.0
 
 
 def capitalization_question_for(purpose_value: str) -> str:
@@ -905,36 +895,17 @@ def purpose_requires_capitalization_question(
     purpose_value: str,
     context_text: str = "",
     amount: Optional[float] = None,
-    threshold: float = 50_000.0,
+    threshold: float = 0.0,
 ) -> bool:
-    """R3.2 + SCALE-SAFE policy: the capitalization question is decided by
-    the AMOUNT and the option's ambiguity class — never by a keyword list.
-
-    * Known unambiguous treatments NEVER see it: rent/salaries/utilities
-      (EXPENSE), resale purchase (INVENTORY), equipment (CAPITAL — the
-      class derives the fixed-asset treatment directly).
-    * Ambiguous/generic treatments (repairs, software, "something else",
-      durable free text) at a MATERIAL amount (>= the org's threshold)
-      ALWAYS see it.  A multi-national business deals in thousands of
-      item types across hundreds of trades — a keyword vocabulary can
-      never be exhaustive, so the AMOUNT decides when to be skeptical.
-      Below the threshold the conservative auto-expense applies without
-      asking (small items are never quizzed).
-    """
+    """R3.2 context-based policy: ambiguous purposes (repairs, overhauls,
+    software, durable free text) ALWAYS ask the capitalization-vs-expense
+    question regardless of PKR amount.  A small overhaul can be capital and
+    a large routine repair can be an expense."""
     opt = purpose_option(purpose_value)
     if not opt:
         return False
     if opt.capital_class in ("EXPENSE", "INVENTORY", "CAPITAL"):
         return False
-    # AMBIGUOUS (repairs/software/other-durable) and DURABLE_ELSE (generic
-    # "something else") are materially ambiguous by definition — the
-    # amount gate alone decides.  (_DURABLE_KEYWORDS_RE remains in the
-    # vocabulary as a descriptive hint, not as a gate.)
-    try:
-        if amount is not None and float(amount) < float(threshold):
-            return False
-    except (TypeError, ValueError):
-        pass
     return True
 
 
@@ -1631,8 +1602,7 @@ def analyze_requirements(
                 trigger = "plausibly capital in nature"
                 if _is_plausibly_capital(item, entities):
                     trigger = (
-                        "matches durable/capital-goods indicators"
-                        f" (threshold {CAPITAL_AMOUNT_THRESHOLD:,.0f})"
+                        "matches durable/capital-goods or overhaul/upgrade context"
                     )
                 nodes.append(DependencyNode(
                     key="transaction_nature", dimension="Item nature",

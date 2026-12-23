@@ -42,10 +42,22 @@ from app.name_matching import name_key, normalized_matches
 
 log = structlog.get_logger(__name__)
 
-# Statutory & Materiality Thresholds (PKR)
-CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR: float = 50_000.0
-CAPITALIZATION_BULK_THRESHOLD_PKR: float = 100_000.0
+# Capitalization is governed by economic substance & IAS 16 criteria (NOT a
+# fixed PKR threshold).  These deprecated constants remain exported only for
+# backwards-compatible imports.
+CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR: float = 0.0
+CAPITALIZATION_BULK_THRESHOLD_PKR: float = 0.0
 CLARIFICATION_CONFIDENCE_THRESHOLD: float = 0.65
+
+# Work that could be EITHER routine Repair & Maintenance (IAS 16.12 expense)
+# OR a capitalizable overhaul/upgrade/replacement (IAS 16.13-14) at ANY amount.
+_REPAIR_OR_OVERHAUL_REGEX = re.compile(
+    r"\b(repair|repairs|repaired|maintenance|service|servicing|overhaul|"
+    r"refurbish|refurbished|refurbishment|renovat\w*|rebuild|rebuilt|"
+    r"upgrade|upgraded|retrofit|major\s+fix|part\s+replacement|"
+    r"engine\s+work|tune[\s-]?up|painting|repainting|welding|patching)\b",
+    re.IGNORECASE,
+)
 
 # Service / Agency business indicators
 SERVICE_BUSINESS_KEYWORDS: frozenset[str] = frozenset({
@@ -400,6 +412,33 @@ def _classify_contextual_nature_deterministic(
             decision_source="deterministic_fallback",
         )
 
+    # 1b. REPAIR / MAINTENANCE / OVERHAUL / UPGRADE (IAS 16.12 vs 16.13-14)
+    # Never decide by PKR amount: a Rs. 20k overhaul can be capital and a
+    # Rs. 150k routine repair can be expense. Always ask for the facts.
+    if _REPAIR_OR_OVERHAUL_REGEX.search(query) and not _RESALE_PURPOSE_REGEX.search(query):
+        return ContextualNatureResult(
+            nature="OPERATING_EXPENSE",
+            standard="IAS 16",
+            confidence=0.45,
+            requires_clarification=True,
+            clarification_question=(
+                f"For '{item_text}', does this work only restore normal running "
+                "condition (Repair & Maintenance expense), or does it extend "
+                "useful life, boost capacity, or upgrade the asset (Capitalize "
+                "to Fixed Asset)?"
+            ),
+            reasoning=(
+                f"'{item_text}' involves repair, maintenance, overhaul, or upgrade work. "
+                "Under IAS 16.12-16.14, capitalization depends on economic substance "
+                "(future economic benefits / useful-life extension), never a PKR threshold."
+            ),
+            matched_catalog_item=matched_cat,
+            matched_asset_item=matched_ast,
+            is_capitalized=False,
+            capitalization_threshold_applied="CONTEXT_REQUIRED",
+            decision_source="deterministic_fallback",
+        )
+
     if _OFFICE_PURPOSE_REGEX.search(query):
         # Explicit office / operational use
         if _is_consumable_item(item_text) and not is_durable:
@@ -420,60 +459,25 @@ def _classify_contextual_nature_deterministic(
                 decision_source="deterministic_fallback",
             )
 
-        # Durable office equipment
-        if single_amount >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR:
-            return ContextualNatureResult(
-                nature="FIXED_ASSET",
-                standard="IAS 16",
-                confidence=1.0,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Acquisition of '{item_text}' explicitly for office use exceeds single-item "
-                    f"capitalization threshold (PKR {single_amount:,.2f} >= PKR {CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR:,.2f}). "
-                    "Capitalized to Property, Plant & Equipment (IAS 16)."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=True,
-                capitalization_threshold_applied="SINGLE_ITEM_GE_50K",
-                decision_source="deterministic_fallback",
-            )
-        elif total_amount >= CAPITALIZATION_BULK_THRESHOLD_PKR:
-            return ContextualNatureResult(
-                nature="FIXED_ASSET",
-                standard="IAS 16",
-                confidence=1.0,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Bulk acquisition of '{item_text}' explicitly for office use exceeds aggregate "
-                    f"block capitalization threshold (PKR {total_amount:,.2f} >= PKR {CAPITALIZATION_BULK_THRESHOLD_PKR:,.2f}). "
-                    "Capitalized as an aggregated asset block under IAS 16.9."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=True,
-                capitalization_threshold_applied="BULK_GE_100K",
-                decision_source="deterministic_fallback",
-            )
-        else:
-            return ContextualNatureResult(
-                nature="OPERATING_EXPENSE",
-                standard="IAS 1",
-                confidence=1.0,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Office item '{item_text}' is below single-item capitalization threshold (PKR 50k) "
-                    "and non-bulk (< PKR 100k). Expensed directly under IAS 1 materiality convention."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=False,
-                capitalization_threshold_applied="DIRECT_EXPENSE_LT_50K",
-                decision_source="deterministic_fallback",
-            )
+        # Durable office equipment: decide by substance (>12 months useful life),
+        # never by a PKR capitalization threshold.
+        return ContextualNatureResult(
+            nature="FIXED_ASSET",
+            standard="IAS 16",
+            confidence=1.0,
+            requires_clarification=False,
+            clarification_question=None,
+            reasoning=(
+                f"Acquisition of durable item '{item_text}' explicitly for operational use "
+                "meets IAS 16 recognition criteria (>12 months useful life). No numeric PKR "
+                "threshold is applied; classified as Property, Plant & Equipment (IAS 16)."
+            ),
+            matched_catalog_item=matched_cat,
+            matched_asset_item=matched_ast,
+            is_capitalized=True,
+            capitalization_threshold_applied="IAS16_SUBSTANCE",
+            decision_source="deterministic_fallback",
+        )
 
     if _PERSONAL_PURPOSE_REGEX.search(query):
         return ContextualNatureResult(
@@ -511,80 +515,26 @@ def _classify_contextual_nature_deterministic(
 
     # 3. SERVICE / AGENCY SECTOR REASONING (e.g. Software House, Digital Creators, Legal, Marketing)
     if is_service and is_durable:
-        # Service firms do NOT trade furniture or computers. Office equipment is PPE or direct expense.
-        if single_amount >= CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR:
-            return ContextualNatureResult(
-                nature="FIXED_ASSET",
-                standard="IAS 16",
-                confidence=0.95,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Entity '{org_name}' operates as a service/agency business. Primary operations generate "
-                    f"service revenue; '{item_text}' is administrative/studio equipment held for operations, "
-                    f"not resale stock (IAS 2). Meets single-item capitalization threshold (>= PKR {CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR:,.2f}). "
-                    "Capitalized as Property, Plant & Equipment (IAS 16) without clarification."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=True,
-                capitalization_threshold_applied="SINGLE_ITEM_GE_50K",
-                decision_source="deterministic_fallback",
-            )
-        elif total_amount >= CAPITALIZATION_BULK_THRESHOLD_PKR:
-            return ContextualNatureResult(
-                nature="FIXED_ASSET",
-                standard="IAS 16",
-                confidence=0.95,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Entity '{org_name}' operates as a service/agency business. '{item_text}' is operational "
-                    f"office equipment. Under IAS 16.9 aggregation principle, bulk acquisition of PKR {total_amount:,.2f} "
-                    f"(>= PKR {CAPITALIZATION_BULK_THRESHOLD_PKR:,.2f}) is capitalized as an aggregated asset block (IAS 16) "
-                    "without clarification."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=True,
-                capitalization_threshold_applied="BULK_GE_100K",
-                decision_source="deterministic_fallback",
-            )
-        elif total_amount > 0 and single_amount < CAPITALIZATION_SINGLE_ITEM_THRESHOLD_PKR and total_amount < CAPITALIZATION_BULK_THRESHOLD_PKR:
-            return ContextualNatureResult(
-                nature="OPERATING_EXPENSE",
-                standard="IAS 1",
-                confidence=0.90,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Entity '{org_name}' acquired low-value operational equipment ('{item_text}') below the single-item "
-                    f"threshold (PKR {single_amount:,.2f} < PKR 50,000) and non-bulk (< PKR 100,000). Expensed under IAS 1 materiality convention."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=False,
-                capitalization_threshold_applied="DIRECT_EXPENSE_LT_50K",
-                decision_source="deterministic_fallback",
-            )
-        else:
-            # Amount unspecified but item is durable office equipment for service firm: default capitalize under IAS 16
-            return ContextualNatureResult(
-                nature="FIXED_ASSET",
-                standard="IAS 16",
-                confidence=0.90,
-                requires_clarification=False,
-                clarification_question=None,
-                reasoning=(
-                    f"Service entity '{org_name}' acquiring durable office/studio equipment ('{item_text}'). "
-                    "Classified as Property, Plant & Equipment (IAS 16) without asking intended use."
-                ),
-                matched_catalog_item=matched_cat,
-                matched_asset_item=matched_ast,
-                is_capitalized=True,
-                capitalization_threshold_applied="DEFAULT_DURABLE_PPE",
-                decision_source="deterministic_fallback",
-            )
+        # Service firms do NOT trade furniture or computers. Office equipment is
+        # classified as PPE by useful-life substance (>12 months), never by PKR amount.
+        return ContextualNatureResult(
+            nature="FIXED_ASSET",
+            standard="IAS 16",
+            confidence=1.0,
+            requires_clarification=False,
+            clarification_question=None,
+            reasoning=(
+                f"Entity '{org_name}' operates as a service/agency business. Primary operations generate "
+                f"service revenue; '{item_text}' is durable operational equipment held for more than "
+                "12 months, not resale stock (IAS 2). No PKR capitalization threshold is applied; "
+                "classified as Property, Plant & Equipment (IAS 16)."
+            ),
+            matched_catalog_item=matched_cat,
+            matched_asset_item=matched_ast,
+            is_capitalized=True,
+            capitalization_threshold_applied="IAS16_SUBSTANCE",
+            decision_source="deterministic_fallback",
+        )
 
     # 4. TRADING / RETAIL SECTOR REASONING
     if is_trading:
@@ -746,12 +696,20 @@ async def classify_contextual_nature(
             f"PRELIMINARY CONTEXT: {json.dumps(preliminary or {}, default=str)}\n\n"
             "MANDATORY ACCOUNTING SPECIFICATIONS:\n"
             "1. Extract the clean item description and economic outlay directly from the raw transaction query.\n"
-            "2. Service / Software / Digital / Legal / Marketing firms acquiring office furniture, computers, "
-            "or monitors NEVER classify as INVENTORY (resale goods). Classify as FIXED_ASSET (IAS 16) if >= PKR 50,000 "
-            "or bulk >= PKR 100,000; otherwise OPERATING_EXPENSE (IAS 1). NEVER ask what is the intended use.\n"
-            "3. Trading / Retail firms acquiring catalog goods classify as INVENTORY (IAS 2).\n"
-            "4. Explicit 'for resale' -> INVENTORY (IAS 2); explicit 'for office use' -> FIXED_ASSET or OPERATING_EXPENSE.\n"
-            "5. Only set requires_clarification=true when confidence < 0.65 (e.g. IT reseller buying laptops without purpose).\n\n"
+            "2. There is NO fixed PKR capitalization threshold. Decide capitalization vs expense strictly "
+            "from economic substance and context (IAS 16.7, 16.12-16.14): whether the item or work provides "
+            "future economic benefits for > 12 months, extends useful life, increases capacity, or upgrades "
+            "performance (FIXED_ASSET), versus consumables or routine upkeep (OPERATING_EXPENSE). Service / "
+            "Software / Digital / Legal / Marketing firms acquiring durable office furniture, computers, or "
+            "monitors for operational use classify them as FIXED_ASSET (IAS 16), never INVENTORY.\n"
+            "3. For repairs, maintenance, overhauls, refurbishments, replacements, or upgrades at ANY amount "
+            "(even below or above PKR 50,000), set requires_clarification=true (confidence < 0.65) and ask "
+            "whether it only restores normal running condition (expense) or extends life / boosts capacity "
+            "(capitalize).\n"
+            "4. Trading / Retail firms acquiring catalog goods classify as INVENTORY (IAS 2).\n"
+            "5. Explicit 'for resale' -> INVENTORY (IAS 2); explicit 'for office use' -> FIXED_ASSET (durable) "
+            "or OPERATING_EXPENSE (consumable).\n"
+            "6. NEVER use em-dashes or en-dashes in clarification_question or reasoning.\n\n"
             "Reply with STRICT JSON ONLY matching:\n"
             "{\n"
             '  "identified_item": "<extracted clean item description>",\n'
