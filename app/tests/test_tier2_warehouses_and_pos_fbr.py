@@ -92,3 +92,49 @@ async def test_pos_sale_generates_fbr_qr_and_deducts_warehouse():
         assert "FBR|192837|" in sale["fbr_qr_payload"]
         m_adj.assert_awaited_once()
         assert m_adj.call_args.kwargs["delta_quantity"] == Decimal("-2.00")
+
+
+@pytest.mark.asyncio
+async def test_recurring_endpoints_call_service_with_keyword_args():
+    from types import SimpleNamespace
+    import app.main as main_mod
+
+    org_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    tpl_id = uuid.uuid4()
+    auth = SimpleNamespace(user_id=user_id, organization_id=org_id, role="OWNER", email="owner@test.com")
+
+    with patch("app.services.recurring_service.create_template", new_callable=AsyncMock) as m_cr, \
+         patch("app.services.recurring_service.generate_due", new_callable=AsyncMock) as m_gen, \
+         patch("app.services.recurring_service.set_status", new_callable=AsyncMock) as m_st:
+        m_cr.return_value = {"id": str(tpl_id), "name": "Monthly Rent", "status": "active"}
+        m_gen.return_value = {"executed": [], "skipped": [], "failed": []}
+        m_st.return_value = {"id": str(tpl_id), "status": "paused"}
+
+        created = await main_mod.create_recurring_template_endpoint(
+            payload={
+                "name": "Monthly Rent",
+                "frequency": "monthly",
+                "start_date": "2026-12-30",
+                "auto_post": True,
+                "journal_template": {
+                    "lines": [
+                        {"account_code": "6100", "debit": 50000, "credit": 0},
+                        {"account_code": "1000", "debit": 0, "credit": 50000},
+                    ]
+                },
+            },
+            auth=auth,
+        )
+        assert created["name"] == "Monthly Rent"
+        assert m_cr.call_args.kwargs["next_due_date"] == "2026-12-30"
+
+        due_res = await main_mod.run_due_recurring_endpoint(auth=auth)
+        assert "executed" in due_res
+        m_gen.assert_awaited_once_with(org_id)
+
+        st_res = await main_mod.update_recurring_status_endpoint(
+            template_id=str(tpl_id), payload={"status": "paused"}, auth=auth
+        )
+        assert st_res["status"] == "paused"
+        assert m_st.call_args.kwargs["status"] == "paused"

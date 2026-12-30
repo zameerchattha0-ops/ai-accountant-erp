@@ -285,10 +285,10 @@ async def seed_demo_showcase(
     rec_list = await recurring_service.list_templates(organization_id)
     if not rec_list:
         await recurring_service.create_template(
-            organization_id,
+            organization_id=organization_id,
             name="Monthly Store Rent - Gulberg",
             frequency="monthly",
-            start_date=today,
+            next_due_date=today,
             journal_template={
                 "description": "Monthly Gulberg store rent accrual",
                 "lines": [
@@ -297,6 +297,7 @@ async def seed_demo_showcase(
                 ],
             },
             auto_post=False,
+            created_by=user_id,
         )
         summary["seeded"].append("recurring_template")
     else:

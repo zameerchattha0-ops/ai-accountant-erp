@@ -3133,17 +3133,20 @@ async def create_recurring_template_endpoint(
     payload: Dict[str, Any] = Body(default={}),
     auth: AuthContext = Depends(get_current_user),
 ):
+    from datetime import date as _date
     from app.services import recurring_service
 
     try:
+        due_date = str(payload.get("next_due_date") or payload.get("start_date") or _date.today().isoformat())[:10]
         return await recurring_service.create_template(
-            auth.organization_id,
+            organization_id=auth.organization_id,
             name=str(payload.get("name") or ""),
             frequency=str(payload.get("frequency") or "monthly"),
-            start_date=str(payload.get("start_date") or datetime.now(timezone.utc).date().isoformat()),
+            next_due_date=due_date,
             journal_template=dict(payload.get("journal_template") or {}),
-            end_date=payload.get("end_date"),
+            description=payload.get("description"),
             auto_post=bool(payload.get("auto_post", False)),
+            created_by=auth.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -3153,7 +3156,7 @@ async def create_recurring_template_endpoint(
 async def run_due_recurring_endpoint(auth: AuthContext = Depends(get_current_user)):
     from app.services import recurring_service
 
-    return await recurring_service.run_due_templates(auth.organization_id)
+    return await recurring_service.generate_due(auth.organization_id)
 
 
 @app.patch("/api/recurring/templates/{template_id}/status")
@@ -3166,7 +3169,7 @@ async def update_recurring_status_endpoint(
 
     try:
         return await recurring_service.set_status(
-            auth.organization_id,
+            organization_id=auth.organization_id,
             template_id=uuid.UUID(template_id),
             status=str(payload.get("status") or ""),
         )
