@@ -93,10 +93,10 @@ async def _pick_gl_account(
     accts = await fetch_many(
         "accounts",
         filters={"organization_id": str(organization_id), "is_active": True},
-        select="id, code, name, account_type, is_group",
+        select="id, code, name, account_type, is_control_account",
         limit=500,
     )
-    leafs = [a for a in (accts or []) if not a.get("is_group")]
+    leafs = [a for a in (accts or []) if not a.get("is_control_account")]
     for code in preferred_codes:
         for a in leafs:
             if str(a.get("code") or "").strip() == code:

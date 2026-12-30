@@ -148,16 +148,42 @@ export default function TaxAnnexuresPage() {
       if (pErr) throw pErr;
       setPurchaseRows((pData as unknown as PurchaseBillRow[]) ?? []);
 
-      // 3. Fetch Section 153 Withholding Tax Deductions (Payments)
-      const { data: wData } = await supabase
-        .from("payments")
-        .select("id, payment_number, payment_date, amount, wht_amount, supplier:suppliers(name, tax_number)")
+      // 3. Fetch Section 153 Withholding Tax Deductions (Journal Lines on WHT Payable accounts)
+      const { data: whtAccts } = await supabase
+        .from("accounts")
+        .select("id")
         .eq("organization_id", org.organization_id)
-        .gte("payment_date", startStr)
-        .lte("payment_date", endStr)
-        .gt("wht_amount", 0)
-        .order("payment_date", { ascending: true });
-      setWhtRows((wData as unknown as typeof whtRows) ?? []);
+        .or("name.ilike.%WHT%,name.ilike.%Withholding%");
+      const whtAcctIds = (whtAccts ?? []).map((a: { id: string }) => a.id);
+      if (whtAcctIds.length > 0) {
+        const { data: wData } = await supabase
+          .from("journal_lines")
+          .select("id, credit, description, entry:journal_entries!inner(entry_number, transaction_date, status), supplier:suppliers(name, tax_number)")
+          .eq("organization_id", org.organization_id)
+          .in("account_id", whtAcctIds)
+          .gt("credit", 0)
+          .gte("entry.transaction_date", startStr)
+          .lte("entry.transaction_date", endStr)
+          .neq("entry.status", "REVERSED");
+        const mappedWht = ((wData ?? []) as unknown as {
+          id: string;
+          credit: number | string;
+          description?: string | null;
+          entry?: { entry_number?: string | null; transaction_date?: string | null } | null;
+          supplier?: { name?: string | null; tax_number?: string | null } | null;
+        }[]).map((row) => ({
+          id: row.id,
+          payment_number: row.entry?.entry_number ?? "-",
+          payment_date: row.entry?.transaction_date ?? "",
+          amount: 0,
+          wht_amount: Number(row.credit || 0),
+          supplier: row.supplier ?? null,
+        }));
+        mappedWht.sort((a, b) => a.payment_date.localeCompare(b.payment_date));
+        setWhtRows(mappedWht);
+      } else {
+        setWhtRows([]);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load tax data");
     } finally {

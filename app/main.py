@@ -3014,7 +3014,7 @@ async def pos_checkout_endpoint(
 
 @app.get("/api/pos/z-report")
 async def pos_z_report_endpoint(
-    sale_date: Optional[str] = Query(default=None),
+    sale_date: Optional[str] = None,
     auth: AuthContext = Depends(get_current_user),
 ):
     from app.services import pos_service

@@ -45,7 +45,7 @@ export default function BankStatementReconciler({
       .select("id, code, name, account_type")
       .eq("organization_id", organizationId)
       .eq("is_active", true)
-      .eq("is_group", false)
+      .eq("is_control_account", false)
       .order("code")
       .then(({ data }) => setAccounts((data as SimpleAccount[]) ?? []));
   }, [organizationId]);
