@@ -251,3 +251,28 @@ class TestEinvoicingAgentToolsAndRouting:
         assert scrubbed["args"]["private_key_pem"] == "[REDACTED]"
         assert scrubbed["args"]["nested"][0]["secret_value"] == "[REDACTED]"
         assert "tok_live_secret" not in str(scrubbed)
+
+    def test_einvoicing_questionnaire_chips_and_settings_tip(self):
+        from app.questionnaire import QUESTION_BANK, parse_model_question_text
+
+        assert len(QUESTION_BANK["einvoicing_provider"].options) == 3
+        assert len(QUESTION_BANK["einvoicing_environment"].options) == 2
+        assert len(QUESTION_BANK["einvoicing_auto_submit"].options) == 2
+
+        sample_turn2 = (
+            "Your organisation is not yet linked to FBR e-invoicing (status: NOT_CONFIGURED).\n\n"
+            "Please provide the following:\n"
+            "1. Integration method - FBR_PRAL_DI (direct), LICENSED_INTEGRATOR, or FBR_TIER1_POS?\n"
+            "2. Environment - SANDBOX (recommended) or PRODUCTION?\n"
+            "3. Whether finalized invoices should auto-submit to FBR (default is manual submit per invoice)."
+        )
+        parsed = parse_model_question_text(sample_turn2, intent="configure_einvoicing")
+        assert parsed is not None
+        assert "Settings > FBR E-Invoicing Onboarding" in parsed.intro
+        fields = [q.field for q in parsed.questions]
+        assert fields == ["einvoicing_provider", "einvoicing_environment", "einvoicing_auto_submit"]
+        assert all(q.kind == "choice" and q.options for q in parsed.questions)
+        assert [v for v, _ in parsed.questions[0].options] == [
+            "FBR_PRAL_DI", "LICENSED_INTEGRATOR", "FBR_TIER1_POS"
+        ]
+        assert [v for v, _ in parsed.questions[1].options] == ["SANDBOX", "PRODUCTION"]

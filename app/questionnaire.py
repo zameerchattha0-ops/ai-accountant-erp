@@ -320,6 +320,37 @@ QUESTION_BANK: Dict[str, QuestionSpec] = {
         answer_hint="Expense Now or Capitalize as Fixed Asset",
         why="Determines P&L expense vs Balance Sheet asset.",
     ),
+    "einvoicing_provider": QuestionSpec(
+        field="einvoicing_provider", kind=KIND_CHOICE,
+        question="Which e-invoicing integration method do you want to use?",
+        options=(
+            ("FBR_PRAL_DI", "FBR / PRAL Digital Invoicing (Direct)"),
+            ("LICENSED_INTEGRATOR", "Licensed Integrator (Custom HTTPS API)"),
+            ("FBR_TIER1_POS", "FBR Tier-1 POS (Requires POS ID)"),
+        ),
+        answer_hint="FBR / PRAL Direct, Licensed Integrator, or Tier-1 POS",
+        why="Selects the endpoint and required credentials for Vault onboarding.",
+    ),
+    "einvoicing_environment": QuestionSpec(
+        field="einvoicing_environment", kind=KIND_CHOICE,
+        question="Which environment should we link first?",
+        options=(
+            ("SANDBOX", "Sandbox (Recommended for testing)"),
+            ("PRODUCTION", "Production (Live FBR reporting)"),
+        ),
+        answer_hint="Sandbox or Production",
+        why="Sandbox lets you verify invoices before live FBR reporting.",
+    ),
+    "einvoicing_auto_submit": QuestionSpec(
+        field="einvoicing_auto_submit", kind=KIND_CHOICE,
+        question="Should finalized invoices auto-submit to FBR?",
+        options=(
+            ("MANUAL", "Manual per invoice (Recommended)"),
+            ("AUTO", "Auto-submit finalized invoices"),
+        ),
+        answer_hint="Manual or Auto-submit",
+        why="Manual mode lets you review before reporting to FBR.",
+    ),
     # --- Projects --------------------------------------------------------
     "project_name": QuestionSpec(
         field="project_name", kind=KIND_TEXT,
@@ -1331,6 +1362,9 @@ _FIELD_GLOSS: Dict[str, str] = {
     ),
     "transaction_purpose": "what the money was actually for (rent, salaries, repairs, ...)",
     "capitalization_decision": "capitalise the cost or expense it immediately",
+    "einvoicing_provider": "FBR / PRAL Direct, Licensed Integrator, or Tier-1 POS",
+    "einvoicing_environment": "Sandbox (testing) or Production (live FBR)",
+    "einvoicing_auto_submit": "manual submit per invoice or auto-submit finalized invoices",
     "settlement_position": "paid now, still outstanding, or prepaid",
     "amount": "the money amount",
     "supplier_name": "which supplier",
@@ -1609,6 +1643,12 @@ async def author_questionnaire(
 def _infer_field_name(q_text: str, index: int) -> str:
     """Infer a semantic field name from question wording for structured questionnaires."""
     text_lower = q_text.lower()
+    if any(w in text_lower for w in ("fbr_pral_di", "licensed_integrator", "fbr_tier1_pos", "integration method")):
+        return "einvoicing_provider"
+    if "sandbox" in text_lower and "production" in text_lower:
+        return "einvoicing_environment"
+    if "auto-submit" in text_lower or "auto submit" in text_lower:
+        return "einvoicing_auto_submit"
     if any(w in text_lower for w in ("unit price", "price per", "rate")):
         return "unit_price"
     if any(w in text_lower for w in ("supplier", "vendor", "customer", "party", "counterparty")):
@@ -1660,7 +1700,7 @@ def parse_model_question_text(text: str, intent: str = "") -> Optional[Questionn
             # (e.g. "JV-000074 — posted 27 Oct 2026...", "INV-00001...", "Office supplies expense...")
             if re.match(r"^(?:JV-\d+|INV-\d+|BILL-\d+|PO-\d+|PRD-\d+|EMP-\d+|SUP-\d+|CUST-\d+|RET-\d+)\b", block, re.I):
                 continue
-            if "?" not in block and not re.search(r"\b(?:please|confirm|specify|tell me|choose|select|state|what is|which|how was|how should|missing)\b", block, re.I):
+            if "?" not in block and not re.search(r"\b(?:please|confirm|specify|tell me|choose|select|state|what is|which|how was|how should|whether|missing)\b", block, re.I):
                 continue
 
             # Look for sub-options inside the question block, e.g. "- (a) ...", "(a) ...", "a) ..."
@@ -1704,6 +1744,18 @@ def parse_model_question_text(text: str, intent: str = "") -> Optional[Questionn
                             options=options,
                         )
                     )
+                elif field_name in ("einvoicing_provider", "einvoicing_environment", "einvoicing_auto_submit"):
+                    base_spec = QUESTION_BANK[field_name]
+                    specs.append(
+                        QuestionSpec(
+                            field=field_name,
+                            kind=KIND_CHOICE,
+                            question=q_text,
+                            options=base_spec.options,
+                            answer_hint=base_spec.answer_hint,
+                            why=base_spec.why,
+                        )
+                    )
                 else:
                     kind = KIND_MONEY if field_name in ("unit_price", "amount") else (
                         KIND_DATE if field_name == "transaction_date" else KIND_TEXT
@@ -1717,6 +1769,9 @@ def parse_model_question_text(text: str, intent: str = "") -> Optional[Questionn
                     )
 
         if specs:
+            if intent == "configure_einvoicing" and "settings" not in intro.lower():
+                tip = "For maximum security, you can also enter tokens or certificates in Settings > FBR E-Invoicing Onboarding."
+                intro = f"{intro}\n{tip}" if intro and intro != QUESTIONNAIRE_INTRO else tip
             return Questionnaire(
                 intent=intent,
                 intro=intro,
