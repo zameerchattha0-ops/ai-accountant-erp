@@ -264,14 +264,23 @@ class TestEinvoicingAgentToolsAndRouting:
             "Please provide the following:\n"
             "1. Integration method - FBR_PRAL_DI (direct), LICENSED_INTEGRATOR, or FBR_TIER1_POS.\n"
             "2. Environment - SANDBOX (recommended) or PRODUCTION.\n"
-            "3. Whether finalized invoices should auto-submit to FBR (default is manual submit per invoice)."
+            "3. Credentials: bearer_token, api_base_url (only for LICENSED_INTEGRATOR), pos_id (only for FBR_TIER1_POS), optional certificate.\n"
+            "4. Whether finalized invoices should auto-submit to FBR (default is manual submit per invoice)."
         )
         parsed = parse_model_question_text(sample_turn2, intent="configure_einvoicing")
         assert parsed is not None
         assert "Settings > FBR E-Invoicing Onboarding" in parsed.intro
         fields = [q.field for q in parsed.questions]
-        assert fields == ["einvoicing_provider", "einvoicing_environment", "einvoicing_auto_submit"]
-        assert all(q.kind == "choice" and q.options for q in parsed.questions)
+        assert fields == [
+            "einvoicing_provider",
+            "einvoicing_environment",
+            "einvoicing_credentials",
+            "einvoicing_auto_submit",
+        ]
+        assert parsed.questions[0].kind == "choice" and parsed.questions[0].options
+        assert parsed.questions[1].kind == "choice" and parsed.questions[1].options
+        assert parsed.questions[2].kind == "text" and not parsed.questions[2].options
+        assert parsed.questions[3].kind == "choice" and parsed.questions[3].options
         assert [v for v, _ in parsed.questions[0].options] == [
             "FBR_PRAL_DI", "LICENSED_INTEGRATOR", "FBR_TIER1_POS"
         ]
