@@ -1,0 +1,262 @@
+"""Retail POS terminals, webhook authentication, cashier checkout & Z-report."""
+from __future__ import annotations
+
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any, Dict, List, Optional
+
+import structlog
+
+from app.database import fetch_many, fetch_one, insert_one, update_one
+from app.services import accounting_service
+
+log = structlog.get_logger(__name__)
+
+
+def _dec(val: Any, default: str = "0.00") -> Decimal:
+    try:
+        return Decimal(str(val if val is not None else default).replace(",", "").strip()).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+    except (InvalidOperation, ValueError):
+        return Decimal(default)
+
+
+def _hash_pos_key(raw_key: str) -> str:
+    return hashlib.sha256(raw_key.strip().encode("utf-8")).hexdigest()
+
+
+async def create_pos_terminal(
+    organization_id: uuid.UUID,
+    *,
+    terminal_name: str,
+    terminal_code: str,
+    fbr_pos_id: Optional[str] = None,
+    user_id: Optional[uuid.UUID] = None,
+) -> Dict[str, Any]:
+    """Create a POS terminal and return its raw webhook API key ONCE."""
+    name = (terminal_name or "").strip()
+    code = (terminal_code or "").strip().upper()
+    if not name or not code:
+        raise ValueError("terminal_name and terminal_code are required.")
+
+    raw_key = f"pos_live_{secrets.token_urlsafe(24)}"
+    row = await insert_one(
+        "pos_terminals",
+        data={
+            "organization_id": str(organization_id),
+            "terminal_name": name,
+            "terminal_code": code,
+            "fbr_pos_id": (fbr_pos_id or "").strip() or None,
+            "api_key_hash": _hash_pos_key(raw_key),
+            "api_key_last4": raw_key[-4:],
+            "is_active": True,
+            "created_by": str(user_id) if user_id else None,
+        },
+    )
+    return {
+        "terminal": {k: v for k, v in row.items() if k != "api_key_hash"},
+        "api_key": raw_key,
+    }
+
+
+async def list_pos_terminals(organization_id: uuid.UUID) -> List[Dict[str, Any]]:
+    rows = await fetch_many(
+        "pos_terminals",
+        filters={"organization_id": str(organization_id)},
+        select="id, organization_id, terminal_name, terminal_code, fbr_pos_id, api_key_last4, is_active, last_used_at, created_at",
+        limit=100,
+    )
+    return list(rows or [])
+
+
+async def resolve_terminal_by_api_key(raw_key: str) -> Optional[Dict[str, Any]]:
+    cleaned = (raw_key or "").strip()
+    if not cleaned:
+        return None
+    row = await fetch_one(
+        "pos_terminals",
+        filters={"api_key_hash": _hash_pos_key(cleaned), "is_active": True},
+    )
+    return row
+
+
+async def _pick_gl_account(
+    organization_id: uuid.UUID,
+    *,
+    preferred_codes: tuple[str, ...],
+    account_type: str,
+) -> Dict[str, Any]:
+    accts = await fetch_many(
+        "accounts",
+        filters={"organization_id": str(organization_id), "is_active": True},
+        select="id, code, name, account_type, is_group",
+        limit=500,
+    )
+    leafs = [a for a in (accts or []) if not a.get("is_group")]
+    for code in preferred_codes:
+        for a in leafs:
+            if str(a.get("code") or "").strip() == code:
+                return a
+    for a in leafs:
+        if str(a.get("account_type") or "").upper() == account_type.upper():
+            return a
+    raise ValueError(f"No active {account_type} GL account found for POS posting.")
+
+
+async def record_pos_sale(
+    organization_id: uuid.UUID,
+    *,
+    payload: Dict[str, Any],
+    terminal_id: Optional[uuid.UUID] = None,
+    user_id: Optional[uuid.UUID] = None,
+) -> Dict[str, Any]:
+    """Record an idempotent POS sale (from cashier UI or external POS webhook)."""
+    ext_id = str(payload.get("external_receipt_id") or "").strip() or f"POS-{uuid.uuid4().hex[:10].upper()}"
+    existing = await fetch_one(
+        "pos_sales",
+        filters={"organization_id": str(organization_id), "external_receipt_id": ext_id},
+    )
+    if existing:
+        return {"already_recorded": True, "sale": existing}
+
+    raw_items = list(payload.get("items") or [])
+    if not raw_items:
+        raise ValueError("POS sale must contain at least one item.")
+
+    pm = str(payload.get("payment_method") or "CASH").strip().upper()
+    if pm not in ("CASH", "CARD", "SPLIT", "MOBILE"):
+        pm = "CASH"
+
+    sale_date = str(payload.get("sale_date") or datetime.now(timezone.utc).date().isoformat())[:10]
+    sub_d, disc_d, tax_d = Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
+    clean_items: List[Dict[str, Any]] = []
+    for it in raw_items:
+        qty = _dec(it.get("quantity"), "1.00")
+        up = _dec(it.get("unit_price"), "0.00")
+        dc = _dec(it.get("discount_amount"), "0.00")
+        tx = _dec(it.get("tax_amount"), "0.00")
+        if qty <= 0 or up < 0:
+            raise ValueError("Each POS item needs quantity > 0 and unit_price >= 0.")
+        line_sub = (qty * up).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        sub_d += line_sub
+        disc_d += dc
+        tax_d += tx
+        clean_items.append({
+            "product_id": it.get("product_id"),
+            "name": str(it.get("name") or it.get("description") or "POS Item")[:200],
+            "quantity": float(qty),
+            "unit_price": float(up),
+            "discount_amount": float(dc),
+            "tax_amount": float(tx),
+            "line_total": float((line_sub - dc + tx).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        })
+
+    net_sales = (sub_d - disc_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    total_d = (net_sales + tax_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if total_d <= 0:
+        raise ValueError("POS sale total must be greater than 0.")
+
+    receipt_no = f"RCP-{datetime.now(timezone.utc).strftime('%y%m%d')}-{uuid.uuid4().hex[:5].upper()}"
+    tender_codes = ("1000", "1020", "1010") if pm == "CASH" else ("1010", "1000")
+    tender_acct = await _pick_gl_account(organization_id, preferred_codes=tender_codes, account_type="ASSET")
+    rev_acct = await _pick_gl_account(organization_id, preferred_codes=("4000", "4100"), account_type="REVENUE")
+
+    j_lines: List[Dict[str, Any]] = [
+        {
+            "account_id": tender_acct["id"],
+            "description": f"POS {pm} receipt {receipt_no}",
+            "debit": float(total_d),
+            "credit": 0.0,
+        },
+        {
+            "account_id": rev_acct["id"],
+            "description": f"POS retail sales {receipt_no}",
+            "debit": 0.0,
+            "credit": float(net_sales),
+        },
+    ]
+    if tax_d > 0:
+        tax_acct = await _pick_gl_account(organization_id, preferred_codes=("2100", "2200", "2050"), account_type="LIABILITY")
+        j_lines.append({
+            "account_id": tax_acct["id"],
+            "description": f"POS sales tax {receipt_no}",
+            "debit": 0.0,
+            "credit": float(tax_d),
+        })
+
+    entry = await accounting_service.prepare_journal(
+        organization_id=organization_id,
+        transaction_date=sale_date,
+        description=f"POS Sale {receipt_no}",
+        lines=j_lines,
+        source_type="POS_SALE",
+    )
+    await accounting_service.validate_journal(entry_id=uuid.UUID(str(entry["id"])))
+    await accounting_service.post_journal(entry_id=uuid.UUID(str(entry["id"])))
+
+    sale = await insert_one(
+        "pos_sales",
+        data={
+            "organization_id": str(organization_id),
+            "terminal_id": str(terminal_id) if terminal_id else None,
+            "external_receipt_id": ext_id,
+            "receipt_number": receipt_no,
+            "sale_date": sale_date,
+            "payment_method": pm,
+            "subtotal": float(sub_d),
+            "tax_total": float(tax_d),
+            "discount_total": float(disc_d),
+            "total": float(total_d),
+            "items": clean_items,
+            "journal_entry_id": str(entry["id"]),
+            "created_by": str(user_id) if user_id else None,
+        },
+    )
+
+    if terminal_id:
+        await update_one(
+            "pos_terminals",
+            row_id=terminal_id,
+            organization_id=organization_id,
+            data={"last_used_at": datetime.now(timezone.utc).isoformat()},
+        )
+
+    return {"already_recorded": False, "sale": sale}
+
+
+async def get_shift_z_report(
+    organization_id: uuid.UUID,
+    *,
+    sale_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    target_date = (sale_date or datetime.now(timezone.utc).date().isoformat())[:10]
+    rows = await fetch_many(
+        "pos_sales",
+        filters={"organization_id": str(organization_id), "sale_date": target_date},
+        limit=1000,
+    )
+    by_method: Dict[str, Dict[str, Any]] = {}
+    gross, tax, total = Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
+    for r in (rows or []):
+        pm = str(r.get("payment_method") or "CASH")
+        amt = _dec(r.get("total"))
+        gross += _dec(r.get("subtotal")) - _dec(r.get("discount_total"))
+        tax += _dec(r.get("tax_total"))
+        total += amt
+        bucket = by_method.setdefault(pm, {"count": 0, "total": 0.0})
+        bucket["count"] += 1
+        bucket["total"] = round(bucket["total"] + float(amt), 2)
+
+    return {
+        "sale_date": target_date,
+        "receipt_count": len(rows or []),
+        "net_sales": float(gross),
+        "tax_total": float(tax),
+        "total_collected": float(total),
+        "by_payment_method": by_method,
+        "recent_sales": list((rows or [])[-10:])[::-1],
+    }

@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { formatCurrency } from "@/lib/utils/currency";
 import Modal from "@/components/shared/Modal";
+import BankStatementReconciler from "@/components/banking/BankStatementReconciler";
 import PageHeader from "@/components/shared/PageHeader";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { EmptyState, ErrorState, TableSkeleton } from "@/components/shared/States";
@@ -296,6 +297,22 @@ export default function BankingPage() {
                   {expandedId === acct.id && (
                     <tr key={`${acct.id}-txns`}>
                       <td colSpan={7} className="bg-bg-muted/30 px-4 py-3">
+                        {org && (
+                          <BankStatementReconciler
+                            bankAccountId={acct.id}
+                            organizationId={org.organization_id}
+                            currencyCode={acct.currency_code ?? org.base_currency_code ?? "PKR"}
+                            onReconciled={() => {
+                              setTxns((prev) => {
+                                const copy = { ...prev };
+                                delete copy[acct.id];
+                                return copy;
+                              });
+                              void loadTransactions(acct.id);
+                              void load();
+                            }}
+                          />
+                        )}
                         <TransactionTable
                           bankAccountId={acct.id}
                           txns={txns[acct.id]}

@@ -1332,3 +1332,119 @@ export async function retryFailedImportRows(jobId: string): Promise<{
   });
 }
 
+/* ---- Bank Statement Import & Auto-Reconciliation ---- */
+
+export interface BankStatementLineResult {
+  id: string;
+  line_number: number;
+  transaction_date: string;
+  description: string | null;
+  reference: string | null;
+  direction: "IN" | "OUT";
+  amount: number;
+  is_matched: boolean;
+  matched_transaction_id: string | null;
+}
+
+export async function importBankStatement(
+  bankAccountId: string,
+  payload: {
+    file_name: string;
+    lines: Record<string, unknown>[];
+  }
+): Promise<{
+  import_id: string;
+  total_lines: number;
+  matched_count: number;
+  unmatched_count: number;
+  lines: BankStatementLineResult[];
+}> {
+  return fetchApi(`/api/banking/accounts/${encodeURIComponent(bankAccountId)}/reconcile-import`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function postBankStatementLine(
+  lineId: string,
+  payload: { counter_account_id: string; description?: string }
+): Promise<{ ok?: boolean; already_reconciled?: boolean; journal_entry_id?: string }> {
+  return fetchApi(`/api/banking/statement-lines/${encodeURIComponent(lineId)}/post`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+/* ---- Retail POS Cashier, Terminals & Z-Report ---- */
+
+export interface PosTerminal {
+  id: string;
+  terminal_name: string;
+  terminal_code: string;
+  fbr_pos_id?: string | null;
+  api_key_last4: string;
+  is_active: boolean;
+  last_used_at?: string | null;
+}
+
+export interface PosSaleRecord {
+  id: string;
+  receipt_number: string;
+  external_receipt_id: string;
+  sale_date: string;
+  payment_method: "CASH" | "CARD" | "SPLIT" | "MOBILE";
+  subtotal: number;
+  tax_total: number;
+  discount_total: number;
+  total: number;
+  journal_entry_id?: string | null;
+  items: { name: string; quantity: number; unit_price: number; tax_amount: number; line_total: number }[];
+}
+
+export async function listPosTerminals(): Promise<{ items: PosTerminal[] }> {
+  return fetchApi<{ items: PosTerminal[] }>("/api/pos/terminals");
+}
+
+export async function createPosTerminal(payload: {
+  terminal_name: string;
+  terminal_code: string;
+  fbr_pos_id?: string;
+}): Promise<{ terminal: PosTerminal; api_key: string }> {
+  return fetchApi("/api/pos/terminals", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function posCheckout(payload: {
+  external_receipt_id?: string;
+  payment_method: "CASH" | "CARD" | "SPLIT" | "MOBILE";
+  sale_date?: string;
+  items: {
+    product_id?: string | null;
+    name: string;
+    quantity: number;
+    unit_price: number;
+    discount_amount?: number;
+    tax_amount?: number;
+  }[];
+}): Promise<{ already_recorded: boolean; sale: PosSaleRecord }> {
+  return fetchApi("/api/pos/checkout", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getPosZReport(saleDate?: string): Promise<{
+  sale_date: string;
+  receipt_count: number;
+  net_sales: number;
+  tax_total: number;
+  total_collected: number;
+  by_payment_method: Record<string, { count: number; total: number }>;
+  recent_sales: PosSaleRecord[];
+}> {
+  const qs = saleDate ? `?sale_date=${encodeURIComponent(saleDate)}` : "";
+  return fetchApi(`/api/pos/z-report${qs}`);
+}
+

@@ -19,7 +19,7 @@ import TaxProfileBadge from "@/components/shared/TaxProfileBadge";
 import { EmptyState, ErrorState, TableSkeleton } from "@/components/shared/States";
 import { cn } from "@/lib/utils/cn";
 
-type Tab = "annexure-c" | "annexure-a" | "provincial";
+type Tab = "annexure-c" | "annexure-a" | "provincial" | "wht-153";
 
 interface CustomerRelation {
   id: string;
@@ -84,6 +84,16 @@ export default function TaxAnnexuresPage() {
 
   const [salesRows, setSalesRows] = useState<SalesInvoiceRow[] | null>(null);
   const [purchaseRows, setPurchaseRows] = useState<PurchaseBillRow[] | null>(null);
+  const [whtRows, setWhtRows] = useState<
+    {
+      id: string;
+      payment_number: string;
+      payment_date: string;
+      amount: number;
+      wht_amount: number;
+      supplier?: { name?: string | null; tax_number?: string | null } | null;
+    }[]
+  >([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,6 +147,17 @@ export default function TaxAnnexuresPage() {
 
       if (pErr) throw pErr;
       setPurchaseRows((pData as unknown as PurchaseBillRow[]) ?? []);
+
+      // 3. Fetch Section 153 Withholding Tax Deductions (Payments)
+      const { data: wData } = await supabase
+        .from("payments")
+        .select("id, payment_number, payment_date, amount, wht_amount, supplier:suppliers(name, tax_number)")
+        .eq("organization_id", org.organization_id)
+        .gte("payment_date", startStr)
+        .lte("payment_date", endStr)
+        .gt("wht_amount", 0)
+        .order("payment_date", { ascending: true });
+      setWhtRows((wData as unknown as typeof whtRows) ?? []);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load tax data");
     } finally {
@@ -258,6 +279,31 @@ export default function TaxAnnexuresPage() {
     downloadBlob(csvContent, `FBR_Iris_Annexure_C_${startStr}_to_${endStr}.csv`, "text/csv;charset=utf-8;");
   };
 
+  const exportWht153Csv = () => {
+    if (!whtRows.length) return;
+    const headers = ["Payment No", "Date", "Vendor Name", "Vendor NTN", "Gross Payment", "WHT u/s 153"];
+    const lines = [
+      headers.join(","),
+      ...whtRows.map((w) =>
+        [
+          w.payment_number,
+          w.payment_date,
+          `"${(w.supplier?.name || "").replace(/"/g, '""')}"`,
+          w.supplier?.tax_number || "Unregistered",
+          Number(w.amount || 0).toFixed(2),
+          Number(w.wht_amount || 0).toFixed(2),
+        ].join(",")
+      ),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `FBR-WHT-Sec153-${selectedYear}-${String(selectedMonth + 1).padStart(2, "0")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // CSV Exporter for Annexure-A (FBR Iris format)
   const exportAnnexureACsv = () => {
     if (!purchaseRows || purchaseRows.length === 0) return;
@@ -355,6 +401,16 @@ export default function TaxAnnexuresPage() {
               >
                 <Download className="w-3.5 h-3.5" />
                 Export Annexure-A (CSV)
+              </button>
+            )}
+            {tab === "wht-153" && (
+              <button
+                onClick={exportWht153Csv}
+                disabled={!whtRows.length}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 btn-3d rounded-xl bg-ai-500 hover:bg-ai-600 text-white text-xs font-medium disabled:opacity-40 transition-colors shadow-2xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Sec 153 Challan (CSV)
               </button>
             )}
           </div>
@@ -456,6 +512,18 @@ export default function TaxAnnexuresPage() {
         >
           <Layers className="w-4 h-4" />
           Provincial Services (PRA / SRB / KPRA)
+        </button>
+        <button
+          onClick={() => setTab("wht-153")}
+          className={cn(
+            "flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium transition-all",
+            tab === "wht-153"
+              ? "bg-ai-500 text-white shadow-2xs"
+              : "text-text-secondary hover:text-text-primary hover:bg-bg-muted"
+          )}
+        >
+          <ShieldCheck className="w-4 h-4" />
+          Sec 153 WHT Challan ({whtRows.length})
         </button>
       </div>
 
@@ -729,6 +797,53 @@ export default function TaxAnnexuresPage() {
               <span className="text-[10px] text-text-secondary">IT Services: 2-3% concessionary regime</span>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB CONTENT: SECTION 153 WHT CHALLAN */}
+      {tab === "wht-153" && (
+        <div className="bg-bg-surface rounded-2xl border border-border-subtle p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-text-primary">
+              Income Tax Ordinance 2001 - Section 153 Withholding Schedule
+            </h3>
+            <span className="text-xs text-text-secondary">
+              Total WHT Deducted: {formatCurrency(whtRows.reduce((s, w) => s + Number(w.wht_amount || 0), 0), org?.base_currency_code)}
+            </span>
+          </div>
+          {whtRows.length === 0 ? (
+            <EmptyState
+              title="No Section 153 WHT deductions in this period"
+              hint="Supplier payments with withheld tax appear here ready for FBR PSID/Challan export."
+            />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="border-b border-border-subtle text-text-muted">
+                  <tr>
+                    <th className="py-2 text-left">Payment #</th>
+                    <th className="py-2 text-left">Date</th>
+                    <th className="py-2 text-left">Vendor</th>
+                    <th className="py-2 text-left">NTN</th>
+                    <th className="py-2 text-right">Payment</th>
+                    <th className="py-2 text-right">WHT Deducted</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-subtle">
+                  {whtRows.map((w) => (
+                    <tr key={w.id}>
+                      <td className="py-2 font-mono">{w.payment_number}</td>
+                      <td className="py-2">{w.payment_date}</td>
+                      <td className="py-2">{w.supplier?.name || "-"}</td>
+                      <td className="py-2 font-mono">{w.supplier?.tax_number || "Unregistered"}</td>
+                      <td className="py-2 text-right">{formatCurrency(Number(w.amount || 0), org?.base_currency_code)}</td>
+                      <td className="py-2 text-right font-semibold text-ai-700">{formatCurrency(Number(w.wht_amount || 0), org?.base_currency_code)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

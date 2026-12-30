@@ -2919,6 +2919,135 @@ async def retry_import_failed_endpoint(
 
 
 # ---------------------------------------------------------------------------
+# Bank Statement Import & Auto-Reconciliation
+# ---------------------------------------------------------------------------
+@app.post("/api/banking/accounts/{bank_account_id}/reconcile-import")
+async def import_bank_statement_endpoint(
+    bank_account_id: uuid.UUID,
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import bank_reconciliation_service
+
+    try:
+        return await bank_reconciliation_service.import_and_match_statement(
+            auth.organization_id,
+            bank_account_id=bank_account_id,
+            file_name=str(payload.get("file_name") or "statement.csv"),
+            lines=list(payload.get("lines") or []),
+            user_id=auth.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/banking/statement-lines/{line_id}/post")
+async def post_bank_statement_line_endpoint(
+    line_id: uuid.UUID,
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import bank_reconciliation_service
+
+    raw_acct = payload.get("counter_account_id")
+    if not raw_acct:
+        raise HTTPException(status_code=400, detail="counter_account_id is required.")
+    try:
+        return await bank_reconciliation_service.post_unmatched_statement_line(
+            auth.organization_id,
+            line_id=line_id,
+            counter_account_id=uuid.UUID(str(raw_acct)),
+            description=payload.get("description"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Retail POS Checkout, Z-Report & External POS Sync Webhook
+# ---------------------------------------------------------------------------
+@app.get("/api/pos/terminals")
+async def list_pos_terminals_endpoint(
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import pos_service
+
+    return {"items": await pos_service.list_pos_terminals(auth.organization_id)}
+
+
+@app.post("/api/pos/terminals", status_code=201)
+async def create_pos_terminal_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import pos_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        return await pos_service.create_pos_terminal(
+            auth.organization_id,
+            terminal_name=str(payload.get("terminal_name") or ""),
+            terminal_code=str(payload.get("terminal_code") or ""),
+            fbr_pos_id=payload.get("fbr_pos_id"),
+            user_id=auth.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/pos/checkout", status_code=201)
+async def pos_checkout_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import pos_service
+
+    try:
+        return await pos_service.record_pos_sale(
+            auth.organization_id,
+            payload=payload,
+            user_id=auth.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/pos/z-report")
+async def pos_z_report_endpoint(
+    sale_date: Optional[str] = Query(default=None),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import pos_service
+
+    return await pos_service.get_shift_z_report(auth.organization_id, sale_date=sale_date)
+
+
+@app.post("/api/integrations/pos/sales", status_code=201)
+async def pos_webhook_ingest_endpoint(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+):
+    from app.services import pos_service
+
+    raw_key = request.headers.get("X-POS-Key") or ""
+    if not raw_key:
+        auth_hdr = request.headers.get("Authorization") or ""
+        if auth_hdr.lower().startswith("bearer "):
+            raw_key = auth_hdr[7:].strip()
+    terminal = await pos_service.resolve_terminal_by_api_key(raw_key)
+    if not terminal:
+        raise HTTPException(status_code=401, detail="Invalid or inactive POS API key.")
+    try:
+        return await pos_service.record_pos_sale(
+            uuid.UUID(str(terminal["organization_id"])),
+            payload=payload,
+            terminal_id=uuid.UUID(str(terminal["id"])),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":

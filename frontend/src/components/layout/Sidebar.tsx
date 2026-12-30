@@ -9,7 +9,7 @@ import {
   FolderKanban, CreditCard, Landmark, BookOpen,
   BarChart3, Settings, ChevronDown, ChevronRight, Menu, X,
   Sparkles, PanelLeftClose, PanelLeft, Wallet, Package,
-  UserRound,
+  UserRound, ShoppingBag,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
@@ -67,6 +67,8 @@ export const navItems: NavItem[] = [
   // The item master both Sales and Purchases consume, so it sits next to them.
   { label: "Catalogue", href: "/catalogue", icon: Package,
     tone: { icon: "text-teal-600", chip: "bg-teal-50" } },
+  { label: "Retail POS", href: "/pos", icon: ShoppingBag,
+    tone: { icon: "text-emerald-600", chip: "bg-emerald-50" } },
   { label: "Customers", href: "/customers", icon: Users,
     tone: { icon: "text-info-600", chip: "bg-info-50" } },
   { label: "Suppliers", href: "/suppliers", icon: Truck,
