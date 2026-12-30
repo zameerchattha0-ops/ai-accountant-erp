@@ -158,7 +158,7 @@ export default function TaxAnnexuresPage() {
       if (whtAcctIds.length > 0) {
         const { data: wData } = await supabase
           .from("journal_lines")
-          .select("id, credit, description, entry:journal_entries!inner(entry_number, transaction_date, status), supplier:suppliers(name, tax_number)")
+          .select("id, credit, description, entry:journal_entries!inner(journal_number, transaction_date, status, total_debit), supplier:suppliers(name, tax_number)")
           .eq("organization_id", org.organization_id)
           .in("account_id", whtAcctIds)
           .gt("credit", 0)
@@ -169,13 +169,13 @@ export default function TaxAnnexuresPage() {
           id: string;
           credit: number | string;
           description?: string | null;
-          entry?: { entry_number?: string | null; transaction_date?: string | null } | null;
+          entry?: { journal_number?: string | null; transaction_date?: string | null; total_debit?: number | string | null } | null;
           supplier?: { name?: string | null; tax_number?: string | null } | null;
         }[]).map((row) => ({
           id: row.id,
-          payment_number: row.entry?.entry_number ?? "-",
+          payment_number: row.entry?.journal_number ?? "-",
           payment_date: row.entry?.transaction_date ?? "",
-          amount: 0,
+          amount: Number(row.entry?.total_debit || 0),
           wht_amount: Number(row.credit || 0),
           supplier: row.supplier ?? null,
         }));
