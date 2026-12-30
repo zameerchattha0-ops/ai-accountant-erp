@@ -1110,3 +1110,101 @@ export async function aiGetConversation(
   );
 }
 
+/* ---- E-Invoicing Onboarding (FBR / PRAL DI + Licensed Integrator) ---- */
+
+export type EinvoicingProvider = "FBR_PRAL_DI" | "FBR_TIER1_POS" | "LICENSED_INTEGRATOR";
+export type EinvoicingEnvironment = "SANDBOX" | "PRODUCTION";
+export type EinvoicingLinkStatus =
+  | "NOT_CONFIGURED"
+  | "PENDING_VERIFICATION"
+  | "LINKED"
+  | "ERROR"
+  | "REVOKED";
+
+export interface EinvoicingConnection {
+  configured: boolean;
+  id?: string | null;
+  provider: EinvoicingProvider;
+  environment: EinvoicingEnvironment;
+  status: EinvoicingLinkStatus;
+  api_base_url?: string | null;
+  seller_ntn_cnic: string;
+  seller_strn?: string | null;
+  seller_business_name: string;
+  seller_province: string;
+  seller_address: string;
+  pos_id?: string | null;
+  default_scenario_id?: string | null;
+  has_token: boolean;
+  token_last4?: string | null;
+  has_certificate: boolean;
+  has_private_key: boolean;
+  cert_filename?: string | null;
+  cert_fingerprint?: string | null;
+  cert_expires_at?: string | null;
+  auto_submit: boolean;
+  last_verified_at?: string | null;
+  last_error?: string | null;
+  updated_at?: string | null;
+}
+
+export interface EinvoicingConnectPayload {
+  provider: EinvoicingProvider;
+  environment: EinvoicingEnvironment;
+  api_base_url?: string;
+  seller_ntn_cnic: string;
+  seller_strn?: string;
+  seller_business_name: string;
+  seller_province: string;
+  seller_address: string;
+  pos_id?: string;
+  default_scenario_id?: string;
+  bearer_token?: string;
+  certificate_base64?: string;
+  cert_filename?: string;
+  private_key_pem?: string;
+  auto_submit?: boolean;
+  verify_now?: boolean;
+}
+
+export async function getEinvoicingStatus(): Promise<{ connection: EinvoicingConnection }> {
+  return fetchApi<{ connection: EinvoicingConnection }>("/api/einvoicing/status");
+}
+
+export async function connectEinvoicing(
+  payload: EinvoicingConnectPayload
+): Promise<{ connection: EinvoicingConnection }> {
+  return fetchApi<{ connection: EinvoicingConnection }>("/api/einvoicing/connect", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function testEinvoicingConnection(): Promise<{
+  ok: boolean;
+  error?: string | null;
+  connection: EinvoicingConnection;
+}> {
+  return fetchApi("/api/einvoicing/test", { method: "POST" });
+}
+
+export async function disconnectEinvoicing(): Promise<{ connection: EinvoicingConnection }> {
+  return fetchApi<{ connection: EinvoicingConnection }>("/api/einvoicing/disconnect", {
+    method: "POST",
+  });
+}
+
+export async function submitInvoiceToFbr(invoiceId: string): Promise<{
+  ok?: boolean;
+  already_submitted?: boolean;
+  fbr_status: string;
+  fbr_invoice_number?: string | null;
+  fbr_qr_payload?: string | null;
+  error?: string | null;
+  submission_id?: string | null;
+}> {
+  return fetchApi(`/api/invoices/${encodeURIComponent(invoiceId)}/submit-fbr`, {
+    method: "POST",
+  });
+}
+

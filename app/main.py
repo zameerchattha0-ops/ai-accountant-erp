@@ -2698,6 +2698,112 @@ async def get_catalogue_pipeline_endpoint(
 
 
 # ---------------------------------------------------------------------------
+# E-Invoicing Onboarding & FBR / PRAL Submission (Vault-encrypted per org)
+# ---------------------------------------------------------------------------
+def _require_einvoicing_admin(auth: AuthContext) -> None:
+    role = (getattr(auth, "role_code", "") or getattr(auth, "role", "") or "").lower()
+    if role not in ("owner", "admin", "superadmin"):
+        raise HTTPException(
+            status_code=403,
+            detail="Only organization owners or admins can manage e-invoicing credentials.",
+        )
+
+
+@app.get("/api/einvoicing/status")
+async def get_einvoicing_status_endpoint(
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import einvoicing_service
+
+    try:
+        status = await einvoicing_service.get_einvoicing_status(auth.organization_id)
+        return {"connection": status}
+    except Exception as exc:
+        log.exception("einvoicing_status_failed", error=str(exc)[:200])
+        raise HTTPException(status_code=500, detail="Could not load e-invoicing status.")
+
+
+@app.post("/api/einvoicing/connect")
+async def connect_einvoicing_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import einvoicing_service
+
+    _require_einvoicing_admin(auth)
+    verify_now = bool(payload.get("verify_now", True))
+    try:
+        connection = await einvoicing_service.connect_einvoicing(
+            auth.organization_id,
+            payload=payload,
+            user_id=auth.user_id,
+            verify_now=verify_now,
+        )
+        return {"connection": connection}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        log.exception("einvoicing_connect_failed", error=str(exc)[:200])
+        raise HTTPException(status_code=500, detail="Could not save e-invoicing configuration.")
+
+
+@app.post("/api/einvoicing/test")
+async def test_einvoicing_endpoint(
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import einvoicing_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        result = await einvoicing_service.test_einvoicing_connection(auth.organization_id)
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        log.exception("einvoicing_test_failed", error=str(exc)[:200])
+        raise HTTPException(status_code=500, detail="Could not test e-invoicing connection.")
+
+
+@app.post("/api/einvoicing/disconnect")
+async def disconnect_einvoicing_endpoint(
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import einvoicing_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        connection = await einvoicing_service.disconnect_einvoicing(
+            auth.organization_id,
+            user_id=auth.user_id,
+        )
+        return {"connection": connection}
+    except Exception as exc:
+        log.exception("einvoicing_disconnect_failed", error=str(exc)[:200])
+        raise HTTPException(status_code=500, detail="Could not disconnect e-invoicing.")
+
+
+@app.post("/api/invoices/{invoice_id}/submit-fbr")
+async def submit_invoice_fbr_endpoint(
+    invoice_id: uuid.UUID,
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import einvoicing_service
+
+    try:
+        result = await einvoicing_service.submit_invoice_to_fbr(
+            auth.organization_id,
+            invoice_id=invoice_id,
+            user_id=auth.user_id,
+        )
+        return result
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        log.exception("einvoicing_submit_failed", invoice_id=str(invoice_id), error=str(exc)[:200])
+        raise HTTPException(status_code=500, detail="Could not submit invoice for e-invoicing.")
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":

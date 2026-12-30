@@ -6,6 +6,7 @@ import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
 import { useOrg, type OrgContext } from "@/lib/hooks/useOrg";
 import PageHeader from "@/components/shared/PageHeader";
+import FbrEinvoicingCard from "@/components/settings/FbrEinvoicingCard";
 import StatusBadge from "@/components/shared/StatusBadge";
 import { ErrorState, TableSkeleton } from "@/components/shared/States";
 import { cn } from "@/lib/utils/cn";
@@ -952,6 +953,9 @@ export default function SettingsPage() {
           You can still switch templates per-invoice from the invoice screen.
         </p>
       </SectionCard>
+
+      {/* ---- FBR E-Invoicing One-Time Onboarding ---- */}
+      <FbrEinvoicingCard org={org} canManage={canManage} />
     </div>
   );
 }
