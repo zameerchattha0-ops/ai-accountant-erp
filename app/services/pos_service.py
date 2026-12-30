@@ -35,6 +35,7 @@ async def create_pos_terminal(
     terminal_name: str,
     terminal_code: str,
     fbr_pos_id: Optional[str] = None,
+    warehouse_id: Optional[uuid.UUID] = None,
     user_id: Optional[uuid.UUID] = None,
 ) -> Dict[str, Any]:
     """Create a POS terminal and return its raw webhook API key ONCE."""
@@ -51,6 +52,7 @@ async def create_pos_terminal(
             "terminal_name": name,
             "terminal_code": code,
             "fbr_pos_id": (fbr_pos_id or "").strip() or None,
+            "warehouse_id": str(warehouse_id) if warehouse_id else None,
             "api_key_hash": _hash_pos_key(raw_key),
             "api_key_last4": raw_key[-4:],
             "is_active": True,
@@ -67,7 +69,7 @@ async def list_pos_terminals(organization_id: uuid.UUID) -> List[Dict[str, Any]]
     rows = await fetch_many(
         "pos_terminals",
         filters={"organization_id": str(organization_id)},
-        select="id, organization_id, terminal_name, terminal_code, fbr_pos_id, api_key_last4, is_active, last_used_at, created_at",
+        select="id, organization_id, terminal_name, terminal_code, fbr_pos_id, warehouse_id, api_key_last4, is_active, last_used_at, created_at",
         limit=100,
     )
     return list(rows or [])
@@ -198,11 +200,51 @@ async def record_pos_sale(
     await accounting_service.validate_journal(entry_id=uuid.UUID(str(entry["id"])))
     await accounting_service.post_journal(entry_id=uuid.UUID(str(entry["id"])))
 
+    # Resolve warehouse_id from payload, terminal, or org default warehouse
+    resolved_wh_id: Optional[uuid.UUID] = None
+    if payload.get("warehouse_id"):
+        resolved_wh_id = uuid.UUID(str(payload["warehouse_id"]))
+    elif terminal_id:
+        term = await fetch_one("pos_terminals", filters={"id": str(terminal_id), "organization_id": str(organization_id)})
+        if term and term.get("warehouse_id"):
+            resolved_wh_id = uuid.UUID(str(term["warehouse_id"]))
+    if not resolved_wh_id:
+        default_wh = await fetch_one(
+            "warehouses",
+            filters={"organization_id": str(organization_id), "is_default": True, "is_active": True},
+        )
+        if default_wh:
+            resolved_wh_id = uuid.UUID(str(default_wh["id"]))
+
+    if resolved_wh_id:
+        from app.services import warehouse_service
+
+        for it in clean_items:
+            if it.get("product_id"):
+                await warehouse_service.adjust_warehouse_stock(
+                    organization_id,
+                    warehouse_id=resolved_wh_id,
+                    product_id=uuid.UUID(str(it["product_id"])),
+                    delta_quantity=-Decimal(str(it["quantity"])),
+                )
+
+    # FBR Tier-1 POS fiscalization metadata when taxable or fiscalize requested
+    fbr_invoice_no: Optional[str] = None
+    fbr_qr_payload: Optional[str] = None
+    fbr_status: Optional[str] = None
+    if tax_d > 0 or bool(payload.get("fiscalize")):
+        einv = await fetch_one("org_einvoicing_settings", filters={"organization_id": str(organization_id)})
+        pos_id = (einv or {}).get("fbr_pos_id") or "POS-DEFAULT"
+        fbr_invoice_no = f"FBR-{pos_id}-{receipt_no}"
+        fbr_status = "FISCALIZED" if (einv and einv.get("is_enabled")) else "LOCAL_QR_READY"
+        fbr_qr_payload = f"FBR|{pos_id}|{fbr_invoice_no}|{sale_date}|{float(total_d):.2f}|{float(tax_d):.2f}"
+
     sale = await insert_one(
         "pos_sales",
         data={
             "organization_id": str(organization_id),
             "terminal_id": str(terminal_id) if terminal_id else None,
+            "warehouse_id": str(resolved_wh_id) if resolved_wh_id else None,
             "external_receipt_id": ext_id,
             "receipt_number": receipt_no,
             "sale_date": sale_date,
@@ -213,6 +255,9 @@ async def record_pos_sale(
             "total": float(total_d),
             "items": clean_items,
             "journal_entry_id": str(entry["id"]),
+            "fbr_invoice_number": fbr_invoice_no,
+            "fbr_qr_payload": fbr_qr_payload,
+            "fbr_status": fbr_status,
             "created_by": str(user_id) if user_id else None,
         },
     )

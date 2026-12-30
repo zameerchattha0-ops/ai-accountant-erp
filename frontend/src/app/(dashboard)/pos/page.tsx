@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import {
   CheckCircle2,
   KeyRound,
@@ -360,9 +361,9 @@ export default function RetailPosPage() {
         </div>
       </div>
 
-      {/* Last 80mm-Friendly Receipt */}
+      {/* Last 80mm-Friendly Receipt with FBR QR */}
       {lastReceipt && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-4 max-w-sm space-y-2">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 max-w-sm space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-success-700">
               <CheckCircle2 className="w-4 h-4" /> Posted ({lastReceipt.receipt_number})
@@ -378,6 +379,18 @@ export default function RetailPosPage() {
           <p className="text-[11px] text-slate-500">
             Method: {lastReceipt.payment_method} | Total: {formatCurrency(lastReceipt.total, currency)}
           </p>
+          {lastReceipt.fbr_qr_payload && (
+            <div className="border-t border-slate-100 pt-2.5 flex items-center gap-3">
+              <QRCodeSVG value={lastReceipt.fbr_qr_payload} size={76} />
+              <div className="text-[11px] space-y-0.5">
+                <p className="font-semibold text-slate-700">FBR Fiscal Receipt</p>
+                <p className="font-mono text-slate-600 break-all">{lastReceipt.fbr_invoice_number}</p>
+                <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
+                  {lastReceipt.fbr_status || "FISCALIZED"}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

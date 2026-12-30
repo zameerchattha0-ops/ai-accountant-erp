@@ -9,7 +9,7 @@ import {
   FolderKanban, CreditCard, Landmark, BookOpen,
   BarChart3, Settings, ChevronDown, ChevronRight, Menu, X,
   Sparkles, PanelLeftClose, PanelLeft, Wallet, Package,
-  UserRound, ShoppingBag,
+  UserRound, ShoppingBag, Building2,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
@@ -62,11 +62,14 @@ export const navItems: NavItem[] = [
       // The loans subsystem: borrowings + lendings with amortization
       // schedules, current/non-current portions and due-installment sweeps.
       { label: "Loans & Financing", href: "/accounting/loans" },
+      { label: "Recurring Journals", href: "/accounting/recurring" },
     ],
   },
   // The item master both Sales and Purchases consume, so it sits next to them.
   { label: "Catalogue", href: "/catalogue", icon: Package,
     tone: { icon: "text-teal-600", chip: "bg-teal-50" } },
+  { label: "Warehouses", href: "/warehouses", icon: Building2,
+    tone: { icon: "text-cyan-600", chip: "bg-cyan-50" } },
   { label: "Retail POS", href: "/pos", icon: ShoppingBag,
     tone: { icon: "text-emerald-600", chip: "bg-emerald-50" } },
   { label: "Customers", href: "/customers", icon: Users,

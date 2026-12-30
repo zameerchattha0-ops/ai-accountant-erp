@@ -1382,6 +1382,7 @@ export interface PosTerminal {
   terminal_name: string;
   terminal_code: string;
   fbr_pos_id?: string | null;
+  warehouse_id?: string | null;
   api_key_last4: string;
   is_active: boolean;
   last_used_at?: string | null;
@@ -1398,6 +1399,10 @@ export interface PosSaleRecord {
   discount_total: number;
   total: number;
   journal_entry_id?: string | null;
+  warehouse_id?: string | null;
+  fbr_invoice_number?: string | null;
+  fbr_qr_payload?: string | null;
+  fbr_status?: string | null;
   items: { name: string; quantity: number; unit_price: number; tax_amount: number; line_total: number }[];
 }
 
@@ -1409,6 +1414,7 @@ export async function createPosTerminal(payload: {
   terminal_name: string;
   terminal_code: string;
   fbr_pos_id?: string;
+  warehouse_id?: string;
 }): Promise<{ terminal: PosTerminal; api_key: string }> {
   return fetchApi("/api/pos/terminals", {
     method: "POST",
@@ -1420,6 +1426,8 @@ export async function posCheckout(payload: {
   external_receipt_id?: string;
   payment_method: "CASH" | "CARD" | "SPLIT" | "MOBILE";
   sale_date?: string;
+  warehouse_id?: string;
+  fiscalize?: boolean;
   items: {
     product_id?: string | null;
     name: string;
@@ -1446,5 +1454,122 @@ export async function getPosZReport(saleDate?: string): Promise<{
 }> {
   const qs = saleDate ? `?sale_date=${encodeURIComponent(saleDate)}` : "";
   return fetchApi(`/api/pos/z-report${qs}`);
+}
+
+/* ---- Tier 2: Warehouses, Stock Transfers, Recurring & Demo Showcase ---- */
+
+export interface WarehouseRecord {
+  id: string;
+  code: string;
+  name: string;
+  address?: string | null;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export interface WarehouseStockRow {
+  id: string;
+  warehouse_id: string;
+  product_id: string;
+  quantity_on_hand: number;
+}
+
+export interface StockTransferRecord {
+  id: string;
+  transfer_number: string;
+  from_warehouse_id: string;
+  to_warehouse_id: string;
+  transfer_date: string;
+  notes?: string | null;
+  status: string;
+  lines: { id: string; product_id: string; quantity: number }[];
+}
+
+export async function listWarehouses(): Promise<{ warehouses: WarehouseRecord[] }> {
+  return fetchApi("/api/warehouses");
+}
+
+export async function createWarehouse(payload: {
+  code: string;
+  name: string;
+  address?: string;
+  is_default?: boolean;
+}): Promise<WarehouseRecord> {
+  return fetchApi("/api/warehouses", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listWarehouseStock(warehouseId?: string): Promise<{ stock: WarehouseStockRow[] }> {
+  const qs = warehouseId ? `?warehouse_id=${encodeURIComponent(warehouseId)}` : "";
+  return fetchApi(`/api/warehouses/stock${qs}`);
+}
+
+export async function listStockTransfers(): Promise<{ transfers: StockTransferRecord[] }> {
+  return fetchApi("/api/warehouses/transfers");
+}
+
+export async function createStockTransfer(payload: {
+  from_warehouse_id: string;
+  to_warehouse_id: string;
+  lines: { product_id: string; quantity: number }[];
+  transfer_date?: string;
+  notes?: string;
+}): Promise<StockTransferRecord> {
+  return fetchApi("/api/warehouses/transfers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface RecurringTemplateRecord {
+  id: string;
+  name: string;
+  frequency: string;
+  start_date: string;
+  next_due_date: string;
+  status: string;
+  auto_post: boolean;
+  journal_template: {
+    description?: string;
+    lines: { account_code?: string; account_name?: string; debit: number; credit: number }[];
+  };
+}
+
+export async function listRecurringTemplates(status?: string): Promise<{ templates: RecurringTemplateRecord[] }> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return fetchApi(`/api/recurring/templates${qs}`);
+}
+
+export async function createRecurringTemplate(payload: {
+  name: string;
+  frequency: string;
+  start_date: string;
+  auto_post?: boolean;
+  journal_template: {
+    description?: string;
+    lines: { account_code: string; debit: number; credit: number }[];
+  };
+}): Promise<RecurringTemplateRecord> {
+  return fetchApi("/api/recurring/templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function runDueRecurring(): Promise<{ executed: unknown[]; skipped: unknown[]; failed: unknown[] }> {
+  return fetchApi("/api/recurring/run-due", { method: "POST" });
+}
+
+export async function updateRecurringStatus(templateId: string, status: string): Promise<RecurringTemplateRecord> {
+  return fetchApi(`/api/recurring/templates/${encodeURIComponent(templateId)}/status`, {
+    method: "PATCH",
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function seedDemoShowcase(): Promise<{ seeded: string[]; skipped: string[] }> {
+  return fetchApi("/api/demo/seed-showcase", { method: "POST" });
 }
 

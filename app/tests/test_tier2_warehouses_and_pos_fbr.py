@@ -1,0 +1,94 @@
+"""Unit tests for Tier-2 Multi-Warehouse, Stock Transfers, and POS FBR Fiscalization."""
+from __future__ import annotations
+
+import uuid
+from decimal import Decimal
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from app.services import pos_service, warehouse_service
+
+
+@pytest.mark.asyncio
+async def test_warehouse_create_and_stock_transfer():
+    org_id = uuid.uuid4()
+    wh1_id = uuid.uuid4()
+    wh2_id = uuid.uuid4()
+    prod_id = uuid.uuid4()
+
+    with patch("app.services.warehouse_service.fetch_one", new_callable=AsyncMock) as m_one, \
+         patch("app.services.warehouse_service.insert_one", new_callable=AsyncMock) as m_ins, \
+         patch("app.services.warehouse_service.update_one", new_callable=AsyncMock) as m_upd:
+        stk1_id = str(uuid.uuid4())
+        # Transfer lookup: src warehouse, dst warehouse, then stock rows (none -> insert)
+        m_one.side_effect = [
+            {"id": str(wh1_id), "code": "WH-1", "name": "Main"},
+            {"id": str(wh2_id), "code": "WH-2", "name": "Gulberg"},
+            {"id": stk1_id, "quantity_on_hand": 50},
+            None,
+        ]
+        m_ins.side_effect = [
+            {"id": "trf-1", "transfer_number": "TRF-261230-ABCDE", "status": "POSTED"},
+            {"id": "trfl-1", "product_id": str(prod_id), "quantity": 10.0},
+            {"id": "stk-2", "quantity_on_hand": 10.0},
+        ]
+        m_upd.return_value = {"id": stk1_id, "quantity_on_hand": 40.0}
+
+        res = await warehouse_service.create_stock_transfer(
+            org_id,
+            from_warehouse_id=wh1_id,
+            to_warehouse_id=wh2_id,
+            lines=[{"product_id": str(prod_id), "quantity": 10}],
+            notes="Restock branch",
+        )
+        assert res["status"] == "POSTED"
+        assert len(res["lines"]) == 1
+        assert m_upd.call_count == 1
+        assert m_upd.call_args.kwargs["data"]["quantity_on_hand"] == 40.0
+
+
+@pytest.mark.asyncio
+async def test_pos_sale_generates_fbr_qr_and_deducts_warehouse():
+    org_id = uuid.uuid4()
+    wh_id = uuid.uuid4()
+    prod_id = uuid.uuid4()
+    entry_id = str(uuid.uuid4())
+
+    with patch("app.services.pos_service.fetch_one", new_callable=AsyncMock) as m_one, \
+         patch("app.services.pos_service.fetch_many", new_callable=AsyncMock) as m_many, \
+         patch("app.services.pos_service.insert_one", new_callable=AsyncMock) as m_ins, \
+         patch("app.services.accounting_service.prepare_journal", new_callable=AsyncMock) as m_prep, \
+         patch("app.services.accounting_service.validate_journal", new_callable=AsyncMock), \
+         patch("app.services.accounting_service.post_journal", new_callable=AsyncMock), \
+         patch("app.services.warehouse_service.adjust_warehouse_stock", new_callable=AsyncMock) as m_adj:
+        m_one.side_effect = [
+            None,  # existing sale idempotency
+            {"id": str(wh_id), "is_default": True},  # default warehouse
+            {"is_enabled": True, "fbr_pos_id": "192837"},  # einvoicing settings
+        ]
+        m_many.return_value = [
+            {"id": "a-cash", "code": "1000", "account_type": "ASSET", "is_control_account": False},
+            {"id": "a-rev", "code": "4000", "account_type": "REVENUE", "is_control_account": False},
+            {"id": "a-tax", "code": "2100", "account_type": "LIABILITY", "is_control_account": False},
+        ]
+        m_prep.return_value = {"id": entry_id}
+        m_ins.side_effect = lambda table, data: {"id": "sale-1", **data}
+
+        res = await pos_service.record_pos_sale(
+            org_id,
+            payload={
+                "external_receipt_id": "EXT-FBR-001",
+                "payment_method": "CARD",
+                "items": [
+                    {"product_id": str(prod_id), "name": "Rice 5kg", "quantity": 2, "unit_price": 1000, "tax_amount": 360}
+                ],
+            },
+        )
+        assert res["already_recorded"] is False
+        sale = res["sale"]
+        assert sale["fbr_status"] == "FISCALIZED"
+        assert sale["fbr_invoice_number"].startswith("FBR-192837-RCP-")
+        assert "FBR|192837|" in sale["fbr_qr_payload"]
+        m_adj.assert_awaited_once()
+        assert m_adj.call_args.kwargs["delta_quantity"] == Decimal("-2.00")

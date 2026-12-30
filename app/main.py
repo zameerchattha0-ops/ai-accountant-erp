@@ -2989,6 +2989,7 @@ async def create_pos_terminal_endpoint(
             terminal_name=str(payload.get("terminal_name") or ""),
             terminal_code=str(payload.get("terminal_code") or ""),
             fbr_pos_id=payload.get("fbr_pos_id"),
+            warehouse_id=uuid.UUID(str(payload["warehouse_id"])) if payload.get("warehouse_id") else None,
             user_id=auth.user_id,
         )
     except ValueError as exc:
@@ -3045,6 +3046,140 @@ async def pos_webhook_ingest_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Tier 2: Multi-Warehouse Inventory, Recurring Templates & Demo Showcase
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/warehouses")
+async def list_warehouses_endpoint(auth: AuthContext = Depends(get_current_user)):
+    from app.services import warehouse_service
+
+    return {"warehouses": await warehouse_service.list_warehouses(auth.organization_id)}
+
+
+@app.post("/api/warehouses", status_code=201)
+async def create_warehouse_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import warehouse_service
+
+    try:
+        return await warehouse_service.create_warehouse(
+            auth.organization_id,
+            code=str(payload.get("code") or ""),
+            name=str(payload.get("name") or ""),
+            address=payload.get("address"),
+            is_default=bool(payload.get("is_default", False)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/warehouses/stock")
+async def list_warehouse_stock_endpoint(
+    warehouse_id: Optional[str] = None,
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import warehouse_service
+
+    wh_uuid = uuid.UUID(warehouse_id) if warehouse_id else None
+    return {"stock": await warehouse_service.list_warehouse_stock(auth.organization_id, warehouse_id=wh_uuid)}
+
+
+@app.get("/api/warehouses/transfers")
+async def list_stock_transfers_endpoint(auth: AuthContext = Depends(get_current_user)):
+    from app.services import warehouse_service
+
+    return {"transfers": await warehouse_service.list_stock_transfers(auth.organization_id)}
+
+
+@app.post("/api/warehouses/transfers", status_code=201)
+async def create_stock_transfer_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import warehouse_service
+
+    try:
+        return await warehouse_service.create_stock_transfer(
+            auth.organization_id,
+            from_warehouse_id=uuid.UUID(str(payload.get("from_warehouse_id"))),
+            to_warehouse_id=uuid.UUID(str(payload.get("to_warehouse_id"))),
+            lines=list(payload.get("lines") or []),
+            transfer_date=payload.get("transfer_date"),
+            notes=payload.get("notes"),
+            user_id=auth.user_id,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/recurring/templates")
+async def list_recurring_templates_endpoint(
+    status: Optional[str] = None,
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import recurring_service
+
+    return {"templates": await recurring_service.list_templates(auth.organization_id, status=status)}
+
+
+@app.post("/api/recurring/templates", status_code=201)
+async def create_recurring_template_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import recurring_service
+
+    try:
+        return await recurring_service.create_template(
+            auth.organization_id,
+            name=str(payload.get("name") or ""),
+            frequency=str(payload.get("frequency") or "monthly"),
+            start_date=str(payload.get("start_date") or datetime.now(timezone.utc).date().isoformat()),
+            journal_template=dict(payload.get("journal_template") or {}),
+            end_date=payload.get("end_date"),
+            auto_post=bool(payload.get("auto_post", False)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/recurring/run-due")
+async def run_due_recurring_endpoint(auth: AuthContext = Depends(get_current_user)):
+    from app.services import recurring_service
+
+    return await recurring_service.run_due_templates(auth.organization_id)
+
+
+@app.patch("/api/recurring/templates/{template_id}/status")
+async def update_recurring_status_endpoint(
+    template_id: str,
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import recurring_service
+
+    try:
+        return await recurring_service.set_status(
+            auth.organization_id,
+            template_id=uuid.UUID(template_id),
+            status=str(payload.get("status") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/demo/seed-showcase")
+async def seed_demo_showcase_endpoint(auth: AuthContext = Depends(get_current_user)):
+    from app.services import demo_seed_service
+
+    _require_einvoicing_admin(auth)
+    return await demo_seed_service.seed_demo_showcase(auth.organization_id, user_id=auth.user_id)
 
 
 # ---------------------------------------------------------------------------
