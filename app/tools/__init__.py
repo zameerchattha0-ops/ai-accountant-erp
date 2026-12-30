@@ -7066,3 +7066,202 @@ register(
     args_model=RecordFinancialDisclosureArgs,
     description="Record an IAS 10 non-adjusting event, IAS 37 contingent liability/asset, or IAS 41.54 disclosure note in financial_disclosures.",
 )
+
+
+# ---------------------------------------------------------------------------
+# E-Invoicing Onboarding & FBR / PRAL Submission Tools (Vault-encrypted)
+# ---------------------------------------------------------------------------
+class GetEinvoicingStatusArgs(BaseModel):
+    pass
+
+
+class ConfigureEinvoicingArgs(BaseModel):
+    provider: str = Field(
+        default="FBR_PRAL_DI",
+        description="Integration method: 'FBR_PRAL_DI' (direct FBR/PRAL Digital Invoicing), 'LICENSED_INTEGRATOR' (custom HTTPS intermediary API), or 'FBR_TIER1_POS' (retail Tier-1 POS with POS ID).",
+    )
+    environment: str = Field(
+        default="SANDBOX",
+        description="Target environment: 'SANDBOX' (recommended for initial testing) or 'PRODUCTION'.",
+    )
+    seller_ntn_cnic: str = Field(
+        ...,
+        description="Seller NTN or CNIC registered with FBR (e.g. '1234567-8').",
+    )
+    seller_business_name: str = Field(
+        ...,
+        description="Registered legal business name as listed on FBR IRIS.",
+    )
+    seller_province: str = Field(
+        ...,
+        description="Registered province (Punjab, Sindh, Khyber Pakhtunkhwa, Balochistan, Islamabad Capital Territory, Gilgit-Baltistan, Azad Jammu and Kashmir).",
+    )
+    seller_address: str = Field(
+        ...,
+        description="Registered business address (street and city).",
+    )
+    seller_strn: Optional[str] = Field(default=None, description="Optional seller STRN.")
+    api_base_url: Optional[str] = Field(
+        default=None,
+        description="Required HTTPS base URL when provider='LICENSED_INTEGRATOR' (no private/localhost URLs).",
+    )
+    pos_id: Optional[str] = Field(
+        default=None,
+        description="Required assigned POS ID when provider='FBR_TIER1_POS'.",
+    )
+    default_scenario_id: Optional[str] = Field(
+        default="SN001",
+        description="Sandbox scenario ID (e.g. 'SN001').",
+    )
+    bearer_token: Optional[str] = Field(
+        default=None,
+        description="FBR/PRAL Bearer security token or integrator API key (stored encrypted in Supabase Vault, never echoed back).",
+    )
+    certificate_pem: Optional[str] = Field(
+        default=None,
+        description="Optional PEM client certificate content (max 64 KB, stored encrypted in Vault).",
+    )
+    certificate_base64: Optional[str] = Field(
+        default=None,
+        description="Optional base64-encoded .pem/.crt/.pfx client certificate (max 64 KB, stored encrypted in Vault).",
+    )
+    cert_filename: Optional[str] = Field(default=None, description="Optional certificate filename.")
+    private_key_pem: Optional[str] = Field(
+        default=None,
+        description="Optional PEM private key paired with the certificate (stored encrypted in Vault).",
+    )
+    auto_submit: bool = Field(
+        default=False,
+        description="Whether finalized invoices should auto-submit to FBR (default False: manual submit per invoice first).",
+    )
+    verify_now: bool = Field(
+        default=True,
+        description="Run live provider handshake check immediately after encrypting credentials in Vault.",
+    )
+
+
+class TestEinvoicingConnectionArgs(BaseModel):
+    pass
+
+
+class DisconnectEinvoicingArgs(BaseModel):
+    pass
+
+
+class SubmitInvoiceToFbrArgs(BaseModel):
+    invoice_id: Optional[str] = Field(default=None, description="UUID of the finalized sales invoice to submit.")
+    invoice_number: Optional[str] = Field(default=None, description="Invoice number (e.g. 'INV-000001') if invoice_id is not known.")
+
+
+async def _get_einvoicing_status(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import einvoicing_service
+
+    data = await einvoicing_service.get_einvoicing_status(organization_id)
+    return ToolResult(tool_name="get_einvoicing_status", success=True, data=data)
+
+
+async def _configure_einvoicing(
+    organization_id: uuid.UUID,
+    user_id: Optional[uuid.UUID] = None,
+    **kw,
+) -> ToolResult:
+    from app.services import einvoicing_service
+
+    data = await einvoicing_service.connect_einvoicing(
+        organization_id,
+        payload=kw,
+        user_id=user_id,
+        verify_now=bool(kw.get("verify_now", True)),
+    )
+    return ToolResult(tool_name="configure_einvoicing", success=True, data=data)
+
+
+async def _test_einvoicing_connection(organization_id: uuid.UUID, **kw) -> ToolResult:
+    from app.services import einvoicing_service
+
+    data = await einvoicing_service.test_einvoicing_connection(organization_id)
+    return ToolResult(tool_name="test_einvoicing_connection", success=bool(data.get("ok")), data=data)
+
+
+async def _disconnect_einvoicing(
+    organization_id: uuid.UUID,
+    user_id: Optional[uuid.UUID] = None,
+    **kw,
+) -> ToolResult:
+    from app.services import einvoicing_service
+
+    data = await einvoicing_service.disconnect_einvoicing(organization_id, user_id=user_id)
+    return ToolResult(tool_name="disconnect_einvoicing", success=True, data=data)
+
+
+async def _submit_invoice_to_fbr(
+    organization_id: uuid.UUID,
+    user_id: Optional[uuid.UUID] = None,
+    invoice_id: Optional[str] = None,
+    invoice_number: Optional[str] = None,
+    **kw,
+) -> ToolResult:
+    from app.database import fetch_one
+    from app.services import einvoicing_service
+
+    resolved_id: Optional[uuid.UUID] = None
+    if invoice_id:
+        resolved_id = uuid.UUID(str(invoice_id))
+    elif invoice_number:
+        row = await fetch_one(
+            "invoices",
+            filters={"organization_id": str(organization_id), "invoice_number": str(invoice_number).strip()},
+        )
+        if not row or not row.get("id"):
+            raise ValueError(f"Invoice '{invoice_number}' not found.")
+        resolved_id = uuid.UUID(str(row["id"]))
+    else:
+        raise ValueError("Provide invoice_id or invoice_number to submit to FBR.")
+
+    data = await einvoicing_service.submit_invoice_to_fbr(
+        organization_id,
+        invoice_id=resolved_id,
+        user_id=user_id,
+    )
+    return ToolResult(
+        tool_name="submit_invoice_to_fbr",
+        success=bool(data.get("ok") or data.get("already_submitted")),
+        data=data,
+    )
+
+
+register(
+    "get_einvoicing_status",
+    handler=_get_einvoicing_status,
+    read_only=True,
+    args_model=GetEinvoicingStatusArgs,
+    description="Check the organization's FBR e-invoicing onboarding state (provider, environment, status, masked token_last4, cert fingerprint, last_verified_at, last_error). Never returns raw secrets. Call this first when a user asks to link, check, or troubleshoot FBR e-invoicing.",
+)
+register(
+    "configure_einvoicing",
+    handler=_configure_einvoicing,
+    read_only=False,
+    args_model=ConfigureEinvoicingArgs,
+    description="Link or update this organization for live FBR e-invoicing by encrypting credentials in Supabase Vault and running a live handshake check. BEFORE calling this tool, confirm with the user: (1) integration method (FBR_PRAL_DI direct, LICENSED_INTEGRATOR custom HTTPS API, or FBR_TIER1_POS), (2) SANDBOX vs PRODUCTION, (3) seller NTN/CNIC, legal business name, province, address, optional STRN, (4) required bearer_token/api_key (plus api_base_url for LICENSED_INTEGRATOR or pos_id for FBR_TIER1_POS), and optional certificate. Also mention they can enter secrets securely in Settings > FBR E-Invoicing Onboarding if they prefer not to paste tokens in chat.",
+)
+register(
+    "test_einvoicing_connection",
+    handler=_test_einvoicing_connection,
+    read_only=False,
+    args_model=TestEinvoicingConnectionArgs,
+    description="Re-verify the organization's already-stored encrypted FBR e-invoicing credentials live without re-entering tokens.",
+)
+register(
+    "disconnect_einvoicing",
+    handler=_disconnect_einvoicing,
+    read_only=False,
+    args_model=DisconnectEinvoicingArgs,
+    description="Disconnect the organization from FBR e-invoicing and permanently wipe all stored encrypted tokens, certificates, and private keys from Supabase Vault.",
+)
+register(
+    "submit_invoice_to_fbr",
+    handler=_submit_invoice_to_fbr,
+    read_only=False,
+    args_model=SubmitInvoiceToFbrArgs,
+    description="Submit a finalized (non-draft, non-void) sales invoice by invoice_id or invoice_number to the organization's linked FBR/PRAL Digital Invoicing or Licensed Integrator API and save the FBR invoice number and QR payload.",
+)

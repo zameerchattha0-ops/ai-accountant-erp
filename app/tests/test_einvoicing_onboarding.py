@@ -194,3 +194,60 @@ class TestConnectAndDisconnectFlows:
         assert view["status"] == "REVOKED"
         assert view["has_token"] is False
         assert rpc_mock.call_count == 3  # token, cert, cert_key
+
+
+class TestEinvoicingAgentToolsAndRouting:
+    def test_all_five_tools_registered(self):
+        from app.tools import list_tools
+
+        expected = {
+            "get_einvoicing_status",
+            "configure_einvoicing",
+            "test_einvoicing_connection",
+            "disconnect_einvoicing",
+            "submit_invoice_to_fbr",
+        }
+        assert expected.issubset(set(list_tools()))
+
+    def test_tool_selector_and_planner_routing(self):
+        from app.planner import plan
+        from app.tool_selector import intent_tools
+
+        assert "configure_einvoicing" in intent_tools("configure_einvoicing")
+        assert "get_einvoicing_status" in intent_tools("configure_einvoicing")
+        assert "submit_invoice_to_fbr" in intent_tools("submit_invoice_to_fbr")
+
+        p_link = plan("link my organisation with FBR e-invoicing")
+        assert p_link.intent == "configure_einvoicing"
+        assert "configure_einvoicing" in p_link.potential_tools
+
+        p_status = plan("is our FBR e-invoicing connected?")
+        assert p_status.intent == "get_einvoicing_status"
+
+        p_sub = plan("submit INV-000001 to FBR")
+        assert p_sub.intent == "submit_invoice_to_fbr"
+        assert p_sub.requires_confirmation is True
+
+    def test_agent_step_log_redacts_secrets(self):
+        from app.agent import _redact_secret_fields
+
+        scrubbed = _redact_secret_fields({
+            "tool": "configure_einvoicing",
+            "args": {
+                "provider": "FBR_PRAL_DI",
+                "bearer_token": "tok_live_secret_9999",
+                "api_key": "key_live_secret",
+                "certificate_pem": "-----BEGIN CERTIFICATE-----\nDATA",
+                "private_key_pem": "-----BEGIN PRIVATE KEY-----\nKEY",
+                "nested": [{"secret_value": "hidden"}],
+            },
+            "token_last4": "9999",
+        })
+        assert scrubbed["token_last4"] == "9999"
+        assert scrubbed["args"]["provider"] == "FBR_PRAL_DI"
+        assert scrubbed["args"]["bearer_token"] == "[REDACTED]"
+        assert scrubbed["args"]["api_key"] == "[REDACTED]"
+        assert scrubbed["args"]["certificate_pem"] == "[REDACTED]"
+        assert scrubbed["args"]["private_key_pem"] == "[REDACTED]"
+        assert scrubbed["args"]["nested"][0]["secret_value"] == "[REDACTED]"
+        assert "tok_live_secret" not in str(scrubbed)

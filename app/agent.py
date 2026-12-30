@@ -19215,6 +19215,29 @@ def emit_stream_event(keys: Sequence[Optional[str]], event_type: str, payload: D
 
 
 
+_REDACTED_SECRET_KEYS = frozenset({
+    "bearer_token",
+    "api_key",
+    "certificate_pem",
+    "certificate_base64",
+    "private_key_pem",
+    "secret_value",
+    "p_secret_value",
+})
+
+
+def _redact_secret_fields(obj: Any) -> Any:
+    """Recursively mask credential keys before writing execution step logs."""
+    if isinstance(obj, dict):
+        return {
+            k: ("[REDACTED]" if str(k).lower() in _REDACTED_SECRET_KEYS and v else _redact_secret_fields(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_redact_secret_fields(v) for v in obj]
+    return obj
+
+
 async def _log_step(session_id: uuid.UUID, step_type: str, data: Dict[str, Any]) -> None:
 
     """Record an execution step.
@@ -19274,6 +19297,8 @@ async def _log_step(session_id: uuid.UUID, step_type: str, data: Dict[str, Any])
     if t0 is not None:
 
         data = {**data, "elapsed_ms": int((time.monotonic() - t0) * 1000)}
+
+    data = _redact_secret_fields(data)
 
     coro = create_execution_step(
 

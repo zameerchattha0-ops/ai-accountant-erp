@@ -163,6 +163,22 @@ _INTENT_TOOLS: dict[str, set[str]] = {
     "configure_payroll_policy": {
         "set_organization_leave_policy", "get_organization_leave_policy",
     },
+    "configure_einvoicing": {
+        "get_einvoicing_status",
+        "configure_einvoicing",
+        "test_einvoicing_connection",
+        "disconnect_einvoicing",
+    },
+    "get_einvoicing_status": {
+        "get_einvoicing_status",
+        "test_einvoicing_connection",
+    },
+    "submit_invoice_to_fbr": {
+        "get_einvoicing_status",
+        "submit_invoice_to_fbr",
+        "get_invoice",
+        "search_invoice",
+    },
 }
 
 

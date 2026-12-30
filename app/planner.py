@@ -181,6 +181,7 @@ _CONFIRMATION_INTENTS = frozenset({
     "register_fixed_asset", "dispose_fixed_asset",
 
     "record_asset_depreciation", "impair_fixed_asset", "revalue_fixed_asset",
+    "submit_invoice_to_fbr",
 
     # Payroll moves real money (or books the salary liability) and is
 
@@ -584,6 +585,24 @@ _INTENT_PATTERNS: List[tuple[str, list[str]]] = [
 
     ("dispose_fixed_asset", [r"dispos.*asset", r"sell.*(?:asset|machinery|vehicle|equipment|furniture)", r"sold.*(?:asset|machinery|vehicle|equipment|furniture)", r"write.?off.*asset", r"scrap.*asset"]),
 
+    ("submit_invoice_to_fbr", [
+        r"\bsubmit\b.*\bfbr\b",
+        r"\bpost\b.*\bfbr\b",
+        r"\bsend\b.*\bfbr\b",
+        r"\bfiscali[sz]e\b.*invoice",
+    ]),
+    ("get_einvoicing_status", [
+        r"\b(?:fbr|e[\s-]?invoic|digital\s+invoic)\b.*\bstatus\b",
+        r"\bis\b.*\bfbr\b.*\b(?:linked|connected|configured|onboarded)",
+    ]),
+    ("configure_einvoicing", [
+        r"\blink\b.*\bfbr\b",
+        r"\bconnect\b.*\bfbr\b",
+        r"\bdisconnect\b.*\bfbr\b",
+        r"\bonboard\b.*\b(?:fbr|e[\s-]?invoic|digital\s+invoic)",
+        r"\b(?:setup|set\s+up|configure|enable|integrate)\b.*\b(?:fbr|pral|e[\s-]?invoic|digital\s+invoic|tier[\s-]?1\s+pos)",
+        r"\bfbr\b.*\b(?:token|certificate|credentials|e[\s-]?invoic|digital\s+invoic|integrator)",
+    ]),
     ("impair_fixed_asset", [r"\bimpair(?:ment|ed)?\b", r"(?:flood|fire|storm)\s+damag.*(?:asset|tractor|machine|van|vehicle|building)", r"damaged.*worth.*(?:much\s+)?less"]),
 
     ("revalue_fixed_asset", [r"\brevalu(?:e|ed|ation)\b", r"valued\s+(?:higher|lower).*surveyor", r"surveyor.*valu"]),
@@ -820,6 +839,7 @@ _SEMANTIC_INTENTS = frozenset({
     "cash_flow_analysis", "expense_analysis", "tax_advisory",
 
     "register_fixed_asset", "dispose_fixed_asset", "record_asset_depreciation", "impair_fixed_asset", "revalue_fixed_asset",
+    "configure_einvoicing", "get_einvoicing_status", "submit_invoice_to_fbr",
 
     "record_adjustment", "record_correction", "reverse_journal",
 
@@ -8631,6 +8651,12 @@ def _tools_for_intent(intent: str) -> List[str]:
 
         "record_asset_depreciation": ["search_fixed_asset", "search_account", "record_asset_depreciation"],
 
+        "configure_einvoicing": ["get_einvoicing_status", "configure_einvoicing", "test_einvoicing_connection", "disconnect_einvoicing"],
+
+        "get_einvoicing_status": ["get_einvoicing_status", "test_einvoicing_connection"],
+
+        "submit_invoice_to_fbr": ["get_einvoicing_status", "search_invoice", "get_invoice", "submit_invoice_to_fbr"],
+
         "impair_fixed_asset": ["search_fixed_asset", "ensure_ifrs_accounts", "impair_fixed_asset"],
 
         "revalue_fixed_asset": ["search_fixed_asset", "ensure_ifrs_accounts", "revalue_fixed_asset"],
@@ -8875,6 +8901,12 @@ def _outcome(intent: str, entities: Optional[Dict[str, Any]] = None) -> str:
         "dispose_fixed_asset": "Fixed asset disposed of with gain/loss journal entry",
 
         "record_asset_depreciation": "Asset depreciation recorded with journal entry",
+
+        "configure_einvoicing": "Organization e-invoicing link updated and verified in Vault",
+
+        "get_einvoicing_status": "E-invoicing connection status retrieved",
+
+        "submit_invoice_to_fbr": "Invoice submitted to FBR e-invoicing provider",
 
         "impair_fixed_asset": "Asset impairment loss recorded under IAS 36 with journal entry",
 
