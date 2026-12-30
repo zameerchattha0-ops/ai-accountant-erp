@@ -35,6 +35,10 @@ VALID_ENTITY_TYPES = (
     "SUPPLIERS",
     "PRODUCTS",
     "OPENING_BALANCES",
+    "FIXED_ASSETS",
+    "INVOICES",
+    "PURCHASE_BILLS",
+    "JOURNAL_ENTRIES",
 )
 
 MAX_BATCH_SIZE = 100
@@ -56,6 +60,25 @@ ENTITY_FIELDS: Dict[str, Tuple[str, ...]] = {
     "OPENING_BALANCES": (
         "account_code", "account_name", "debit", "credit", "description", "transaction_date",
     ),
+    "FIXED_ASSETS": (
+        "name", "purchase_cost", "transaction_date", "useful_life_years",
+        "depreciation_method", "salvage_value", "payment_method",
+        "asset_account_name", "supplier_name", "description",
+    ),
+    "INVOICES": (
+        "invoice_ref", "customer_name", "invoice_date", "due_date",
+        "description", "quantity", "unit_price", "tax_amount",
+        "discount_amount", "currency_code", "notes",
+    ),
+    "PURCHASE_BILLS": (
+        "bill_ref", "supplier_name", "bill_date", "due_date",
+        "description", "quantity", "unit_price", "tax_amount",
+        "discount_amount", "currency_code", "notes",
+    ),
+    "JOURNAL_ENTRIES": (
+        "voucher_no", "transaction_date", "account_code",
+        "description", "debit", "credit", "currency_code",
+    ),
 }
 
 REQUIRED_FIELDS: Dict[str, Tuple[str, ...]] = {
@@ -64,6 +87,10 @@ REQUIRED_FIELDS: Dict[str, Tuple[str, ...]] = {
     "SUPPLIERS": ("name",),
     "PRODUCTS": ("name",),
     "OPENING_BALANCES": ("account_code",),
+    "FIXED_ASSETS": ("name", "purchase_cost"),
+    "INVOICES": ("invoice_ref", "customer_name", "description", "unit_price"),
+    "PURCHASE_BILLS": ("bill_ref", "supplier_name", "description", "unit_price"),
+    "JOURNAL_ENTRIES": ("voucher_no", "account_code"),
 }
 
 # Deterministic header alias lookup (covers Tally, QuickBooks, Xero, Odoo, Excel).
@@ -119,6 +146,53 @@ _HEADER_ALIASES: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "credit": ("credit", "cr", "opening credit", "credit amount"),
         "description": ("description", "narration", "memo", "notes"),
         "transaction_date": ("date", "as of", "opening date", "transaction_date", "cutover date"),
+    },
+    "FIXED_ASSETS": {
+        "name": ("name", "asset", "asset name", "equipment", "item"),
+        "purchase_cost": ("cost", "purchase cost", "purchase_cost", "amount", "value", "price"),
+        "transaction_date": ("date", "purchase date", "acquisition date", "transaction_date"),
+        "useful_life_years": ("useful life", "life", "years", "useful_life_years"),
+        "depreciation_method": ("method", "depreciation method", "depreciation_method"),
+        "salvage_value": ("salvage", "residual", "salvage value", "salvage_value"),
+        "payment_method": ("payment", "payment method", "payment_method", "paid via"),
+        "asset_account_name": ("account", "asset account", "category", "asset_account_name"),
+        "supplier_name": ("supplier", "vendor", "supplier_name"),
+        "description": ("description", "notes", "memo"),
+    },
+    "INVOICES": {
+        "invoice_ref": ("invoice no", "invoice number", "invoice_ref", "inv no", "ref", "reference"),
+        "customer_name": ("customer", "customer name", "customer_name", "client", "buyer"),
+        "invoice_date": ("date", "invoice date", "invoice_date"),
+        "due_date": ("due date", "due_date"),
+        "description": ("item", "description", "product", "service", "line description"),
+        "quantity": ("qty", "quantity"),
+        "unit_price": ("unit price", "unit_price", "price", "rate", "amount"),
+        "tax_amount": ("tax", "gst", "sales tax", "tax_amount", "vat"),
+        "discount_amount": ("discount", "discount_amount"),
+        "currency_code": ("currency", "currency_code"),
+        "notes": ("notes", "memo"),
+    },
+    "PURCHASE_BILLS": {
+        "bill_ref": ("bill no", "bill number", "bill_ref", "ref", "reference", "vendor invoice"),
+        "supplier_name": ("supplier", "supplier name", "supplier_name", "vendor", "vendor name"),
+        "bill_date": ("date", "bill date", "bill_date"),
+        "due_date": ("due date", "due_date"),
+        "description": ("item", "description", "product", "expense", "line description"),
+        "quantity": ("qty", "quantity"),
+        "unit_price": ("unit price", "unit_price", "price", "rate", "amount"),
+        "tax_amount": ("tax", "gst", "sales tax", "tax_amount", "vat"),
+        "discount_amount": ("discount", "discount_amount"),
+        "currency_code": ("currency", "currency_code"),
+        "notes": ("notes", "memo"),
+    },
+    "JOURNAL_ENTRIES": {
+        "voucher_no": ("voucher", "voucher no", "voucher_no", "jv", "journal no", "entry no", "ref"),
+        "transaction_date": ("date", "transaction date", "transaction_date", "posting date"),
+        "account_code": ("code", "account code", "account_code", "gl code", "acct code"),
+        "description": ("description", "narration", "memo", "particulars"),
+        "debit": ("debit", "dr", "debit amount"),
+        "credit": ("credit", "cr", "credit amount"),
+        "currency_code": ("currency", "currency_code"),
     },
 }
 
@@ -204,6 +278,57 @@ class OpeningBalanceRow(BaseModel):
     credit: Decimal = Decimal("0.00")
     description: Optional[str] = "Opening Balance Cutover"
     transaction_date: Optional[str] = None
+
+
+class FixedAssetImportRow(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    purchase_cost: Decimal
+    transaction_date: Optional[str] = None
+    useful_life_years: Optional[int] = None
+    depreciation_method: str = "STRAIGHT_LINE"
+    salvage_value: Decimal = Decimal("0.00")
+    payment_method: str = "CASH"
+    asset_account_name: Optional[str] = None
+    supplier_name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class InvoiceLineImportRow(BaseModel):
+    invoice_ref: str = Field(..., min_length=1, max_length=80)
+    customer_name: str = Field(..., min_length=1, max_length=200)
+    invoice_date: Optional[str] = None
+    due_date: Optional[str] = None
+    description: str = Field(..., min_length=1, max_length=300)
+    quantity: Decimal = Decimal("1.00")
+    unit_price: Decimal = Decimal("0.00")
+    tax_amount: Decimal = Decimal("0.00")
+    discount_amount: Decimal = Decimal("0.00")
+    currency_code: str = "PKR"
+    notes: Optional[str] = None
+
+
+class PurchaseBillLineImportRow(BaseModel):
+    bill_ref: str = Field(..., min_length=1, max_length=80)
+    supplier_name: str = Field(..., min_length=1, max_length=200)
+    bill_date: Optional[str] = None
+    due_date: Optional[str] = None
+    description: str = Field(..., min_length=1, max_length=300)
+    quantity: Decimal = Decimal("1.00")
+    unit_price: Decimal = Decimal("0.00")
+    tax_amount: Decimal = Decimal("0.00")
+    discount_amount: Decimal = Decimal("0.00")
+    currency_code: str = "PKR"
+    notes: Optional[str] = None
+
+
+class JournalLineImportRow(BaseModel):
+    voucher_no: str = Field(..., min_length=1, max_length=80)
+    transaction_date: Optional[str] = None
+    account_code: str = Field(..., min_length=1, max_length=40)
+    description: Optional[str] = "Historical Journal Import"
+    debit: Decimal = Decimal("0.00")
+    credit: Decimal = Decimal("0.00")
+    currency_code: str = "PKR"
 
 
 def deterministic_header_mapping(
@@ -409,6 +534,105 @@ def _validate_mapped_row(entity_type: str, mapped: Dict[str, Any]) -> Tuple[Opti
             data["credit"] = str(obj.credit)
             return data, None
 
+        if entity_type == "FIXED_ASSETS":
+            cost = _to_decimal(mapped.get("purchase_cost"), "0.00")
+            if cost <= 0:
+                return None, "purchase_cost must be greater than 0."
+            salvage = _to_decimal(mapped.get("salvage_value"), "0.00")
+            if salvage < 0 or salvage >= cost:
+                return None, "salvage_value must be >= 0 and less than purchase_cost."
+            life_raw = mapped.get("useful_life_years")
+            life = int(Decimal(str(life_raw))) if life_raw not in (None, "") else None
+            method = str(mapped.get("depreciation_method") or "STRAIGHT_LINE").strip().upper()
+            if method not in ("STRAIGHT_LINE", "REDUCING_BALANCE", "NONE"):
+                method = "STRAIGHT_LINE"
+            pm = str(mapped.get("payment_method") or "CASH").strip().upper()
+            obj = FixedAssetImportRow(
+                name=str(mapped.get("name") or "").strip(),
+                purchase_cost=cost,
+                transaction_date=str(mapped.get("transaction_date") or "").strip() or None,
+                useful_life_years=life,
+                depreciation_method=method,
+                salvage_value=salvage,
+                payment_method=pm,
+                asset_account_name=str(mapped.get("asset_account_name") or "").strip() or None,
+                supplier_name=str(mapped.get("supplier_name") or "").strip() or None,
+                description=str(mapped.get("description") or "").strip() or None,
+            )
+            data = obj.model_dump(mode="json")
+            data["purchase_cost"] = str(obj.purchase_cost)
+            data["salvage_value"] = str(obj.salvage_value)
+            return data, None
+
+        if entity_type == "INVOICES":
+            qty = _to_decimal(mapped.get("quantity"), "1.00")
+            up = _to_decimal(mapped.get("unit_price"), "0.00")
+            tax = _to_decimal(mapped.get("tax_amount"), "0.00")
+            disc = _to_decimal(mapped.get("discount_amount"), "0.00")
+            if qty <= 0 or up < 0 or tax < 0 or disc < 0:
+                return None, "quantity must be > 0 and unit_price/tax_amount/discount_amount cannot be negative."
+            obj = InvoiceLineImportRow(
+                invoice_ref=str(mapped.get("invoice_ref") or "").strip(),
+                customer_name=str(mapped.get("customer_name") or "").strip(),
+                invoice_date=str(mapped.get("invoice_date") or "").strip() or None,
+                due_date=str(mapped.get("due_date") or "").strip() or None,
+                description=str(mapped.get("description") or "").strip(),
+                quantity=qty,
+                unit_price=up,
+                tax_amount=tax,
+                discount_amount=disc,
+                currency_code=(str(mapped.get("currency_code") or "PKR").strip().upper() or "PKR")[:3],
+                notes=str(mapped.get("notes") or "").strip() or None,
+            )
+            data = obj.model_dump(mode="json")
+            for k in ("quantity", "unit_price", "tax_amount", "discount_amount"):
+                data[k] = str(getattr(obj, k))
+            return data, None
+
+        if entity_type == "PURCHASE_BILLS":
+            qty = _to_decimal(mapped.get("quantity"), "1.00")
+            up = _to_decimal(mapped.get("unit_price"), "0.00")
+            tax = _to_decimal(mapped.get("tax_amount"), "0.00")
+            disc = _to_decimal(mapped.get("discount_amount"), "0.00")
+            if qty <= 0 or up < 0 or tax < 0 or disc < 0:
+                return None, "quantity must be > 0 and unit_price/tax_amount/discount_amount cannot be negative."
+            obj = PurchaseBillLineImportRow(
+                bill_ref=str(mapped.get("bill_ref") or "").strip(),
+                supplier_name=str(mapped.get("supplier_name") or "").strip(),
+                bill_date=str(mapped.get("bill_date") or "").strip() or None,
+                due_date=str(mapped.get("due_date") or "").strip() or None,
+                description=str(mapped.get("description") or "").strip(),
+                quantity=qty,
+                unit_price=up,
+                tax_amount=tax,
+                discount_amount=disc,
+                currency_code=(str(mapped.get("currency_code") or "PKR").strip().upper() or "PKR")[:3],
+                notes=str(mapped.get("notes") or "").strip() or None,
+            )
+            data = obj.model_dump(mode="json")
+            for k in ("quantity", "unit_price", "tax_amount", "discount_amount"):
+                data[k] = str(getattr(obj, k))
+            return data, None
+
+        if entity_type == "JOURNAL_ENTRIES":
+            dr = _to_decimal(mapped.get("debit"), "0.00")
+            cr = _to_decimal(mapped.get("credit"), "0.00")
+            if dr < 0 or cr < 0 or (dr > 0 and cr > 0) or (dr == 0 and cr == 0):
+                return None, "Each journal line must have either debit > 0 or credit > 0 (never both or negative)."
+            obj = JournalLineImportRow(
+                voucher_no=str(mapped.get("voucher_no") or "").strip(),
+                transaction_date=str(mapped.get("transaction_date") or "").strip() or None,
+                account_code=str(mapped.get("account_code") or "").strip(),
+                description=str(mapped.get("description") or "Historical Journal Import").strip(),
+                debit=dr,
+                credit=cr,
+                currency_code=(str(mapped.get("currency_code") or "PKR").strip().upper() or "PKR")[:3],
+            )
+            data = obj.model_dump(mode="json")
+            data["debit"] = str(obj.debit)
+            data["credit"] = str(obj.credit)
+            return data, None
+
         return None, f"Unsupported entity_type: {entity_type}"
     except (ValidationError, ValueError) as exc:
         return None, str(exc)[:300]
@@ -495,9 +719,11 @@ async def validate_batch(
     et = str(job["entity_type"])
     mapping: Dict[str, str] = dict(job.get("column_mapping") or {})
 
-    # Pre-load COA codes when validating OPENING_BALANCES so missing codes are flagged pre-commit.
+    # Pre-load reference masters so missing COA/party codes fail cleanly in dry-run.
     known_codes: Optional[set[str]] = None
-    if et == "OPENING_BALANCES":
+    known_customers: Optional[set[str]] = None
+    known_suppliers: Optional[set[str]] = None
+    if et in ("OPENING_BALANCES", "JOURNAL_ENTRIES"):
         accts = await fetch_many(
             "accounts",
             filters={"organization_id": str(organization_id), "is_active": True},
@@ -505,6 +731,22 @@ async def validate_batch(
             limit=2000,
         )
         known_codes = {str(a.get("code") or "").strip() for a in (accts or [])}
+    if et == "INVOICES":
+        custs = await fetch_many(
+            "customers",
+            filters={"organization_id": str(organization_id)},
+            select="name",
+            limit=2000,
+        )
+        known_customers = {str(c.get("name") or "").strip().lower() for c in (custs or [])}
+    if et == "PURCHASE_BILLS":
+        sups = await fetch_many(
+            "suppliers",
+            filters={"organization_id": str(organization_id)},
+            select="name",
+            limit=2000,
+        )
+        known_suppliers = {str(s.get("name") or "").strip().lower() for s in (sups or [])}
 
     upsert_rows: List[Dict[str, Any]] = []
     results: List[Dict[str, Any]] = []
@@ -515,11 +757,22 @@ async def validate_batch(
         raw = item.get("raw") if isinstance(item.get("raw"), dict) else {}
         mapped = _apply_mapping(raw, mapping)
         clean_payload, err = _validate_mapped_row(et, mapped)
-        if not err and et == "OPENING_BALANCES" and known_codes is not None and clean_payload:
-            code = str(clean_payload.get("account_code") or "").strip()
-            if code not in known_codes:
-                clean_payload = None
-                err = f"Account code '{code}' does not exist in Chart of Accounts."
+        if not err and clean_payload:
+            if known_codes is not None:
+                code = str(clean_payload.get("account_code") or "").strip()
+                if code not in known_codes:
+                    clean_payload = None
+                    err = f"Account code '{code}' does not exist in Chart of Accounts."
+            elif known_customers is not None:
+                cname = str(clean_payload.get("customer_name") or "").strip()
+                if cname.lower() not in known_customers:
+                    clean_payload = None
+                    err = f"Customer '{cname}' not found. Import Customers first."
+            elif known_suppliers is not None:
+                sname = str(clean_payload.get("supplier_name") or "").strip()
+                if sname.lower() not in known_suppliers:
+                    clean_payload = None
+                    err = f"Supplier '{sname}' not found. Import Suppliers first."
 
         status = "VALID" if clean_payload is not None and not err else "INVALID"
         upsert_rows.append({
@@ -602,7 +855,10 @@ async def commit_batch(
     from app.services import (
         accounting_service,
         customer_service,
+        fixed_asset_service,
+        invoice_service,
         product_service,
+        purchase_service,
         supplier_service,
     )
 
@@ -689,82 +945,275 @@ async def commit_batch(
             committed += 1
             batch_results.append({"row_index": r["row_index"], "status": "IMPORTED", "record_id": str(entry["id"])})
     else:
-        for r in candidates[:MAX_BATCH_SIZE]:
-            p = dict(r.get("payload") or {})
-            row_uuid = uuid.UUID(str(r["id"]))
-            attempts = int(r.get("attempts") or 0) + 1
-            try:
-                rec_id: Optional[str] = None
-                if et == "CHART_OF_ACCOUNTS":
-                    existing = await acct_repo.get_account_by_code(organization_id, code=str(p["code"]))
-                    if existing:
-                        rec_id = str(existing["id"])
-                    else:
-                        parent_id = None
-                        if p.get("parent_code"):
-                            par = await acct_repo.get_account_by_code(organization_id, code=str(p["parent_code"]))
-                            if par:
-                                parent_id = uuid.UUID(str(par["id"]))
-                        created = await acct_repo.create_account(
+        if et in ("INVOICES", "PURCHASE_BILLS", "JOURNAL_ENTRIES"):
+            group_key = "invoice_ref" if et == "INVOICES" else ("bill_ref" if et == "PURCHASE_BILLS" else "voucher_no")
+            groups: Dict[str, List[Dict[str, Any]]] = {}
+            for r in candidates:
+                gk = str((r.get("payload") or {}).get(group_key) or r["row_index"])
+                groups.setdefault(gk, []).append(r)
+
+            accts_by_code: Dict[str, Dict[str, Any]] = {}
+            cust_by_name: Dict[str, Dict[str, Any]] = {}
+            sup_by_name: Dict[str, Dict[str, Any]] = {}
+            if et == "JOURNAL_ENTRIES":
+                accts = await fetch_many("accounts", filters={"organization_id": str(organization_id), "is_active": True}, select="id, code, name", limit=2000)
+                accts_by_code = {str(a["code"]).strip(): a for a in (accts or [])}
+            elif et == "INVOICES":
+                custs = await fetch_many("customers", filters={"organization_id": str(organization_id)}, select="id, name", limit=2000)
+                cust_by_name = {str(c["name"]).strip().lower(): c for c in (custs or [])}
+            elif et == "PURCHASE_BILLS":
+                sups = await fetch_many("suppliers", filters={"organization_id": str(organization_id)}, select="id, name", limit=2000)
+                sup_by_name = {str(s["name"]).strip().lower(): s for s in (sups or [])}
+
+            for gk, grp_rows in list(groups.items())[:25]:
+                attempts_base = [int(r.get("attempts") or 0) + 1 for r in grp_rows]
+                try:
+                    rec_id: Optional[str] = None
+                    if et == "INVOICES":
+                        first_p = grp_rows[0]["payload"]
+                        cname = str(first_p.get("customer_name") or "").strip().lower()
+                        cust = cust_by_name.get(cname)
+                        if not cust:
+                            raise ValueError(f"Customer '{first_p.get('customer_name')}' not found.")
+                        inv_items: List[Dict[str, Any]] = []
+                        sub_d, tax_d, disc_d = Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
+                        for r in grp_rows:
+                            lp = r["payload"]
+                            qty = _to_decimal(lp.get("quantity"), "1.00")
+                            up = _to_decimal(lp.get("unit_price"), "0.00")
+                            tx = _to_decimal(lp.get("tax_amount"), "0.00")
+                            dc = _to_decimal(lp.get("discount_amount"), "0.00")
+                            line_sub = (qty * up).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                            line_tot = (line_sub - dc + tx).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                            sub_d += line_sub
+                            tax_d += tx
+                            disc_d += dc
+                            inv_items.append({
+                                "description": lp["description"],
+                                "quantity": float(qty),
+                                "unit_price": float(up),
+                                "discount_amount": float(dc),
+                                "tax_amount": float(tx),
+                                "line_total": float(line_tot),
+                            })
+                        tot_d = (sub_d - disc_d + tax_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        created_inv = await invoice_service.create_invoice(
                             organization_id=organization_id,
-                            code=str(p["code"]),
+                            customer_id=uuid.UUID(str(cust["id"])),
+                            invoice_date=first_p.get("invoice_date"),
+                            due_date=first_p.get("due_date"),
+                            currency_code=first_p.get("currency_code") or "PKR",
+                            subtotal=float(sub_d),
+                            tax_total=float(tax_d),
+                            discount_total=float(disc_d),
+                            total=float(tot_d),
+                            notes=first_p.get("notes") or f"Imported ref {gk}",
+                            items=inv_items,
+                        )
+                        rec_id = str(created_inv["id"])
+                    elif et == "PURCHASE_BILLS":
+                        first_p = grp_rows[0]["payload"]
+                        sname = str(first_p.get("supplier_name") or "").strip().lower()
+                        sup = sup_by_name.get(sname)
+                        if not sup:
+                            raise ValueError(f"Supplier '{first_p.get('supplier_name')}' not found.")
+                        bill_items: List[Dict[str, Any]] = []
+                        sub_d, tax_d, disc_d = Decimal("0.00"), Decimal("0.00"), Decimal("0.00")
+                        for r in grp_rows:
+                            lp = r["payload"]
+                            qty = _to_decimal(lp.get("quantity"), "1.00")
+                            up = _to_decimal(lp.get("unit_price"), "0.00")
+                            tx = _to_decimal(lp.get("tax_amount"), "0.00")
+                            dc = _to_decimal(lp.get("discount_amount"), "0.00")
+                            line_sub = (qty * up).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                            line_tot = (line_sub - dc + tx).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                            sub_d += line_sub
+                            tax_d += tx
+                            disc_d += dc
+                            bill_items.append({
+                                "description": lp["description"],
+                                "quantity": float(qty),
+                                "unit_price": float(up),
+                                "discount_amount": float(dc),
+                                "tax_amount": float(tx),
+                                "line_total": float(line_tot),
+                            })
+                        tot_d = (sub_d - disc_d + tax_d).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        created_bill = await purchase_service.create_purchase_bill(
+                            organization_id=organization_id,
+                            supplier_id=uuid.UUID(str(sup["id"])),
+                            bill_date=first_p.get("bill_date"),
+                            due_date=first_p.get("due_date"),
+                            currency_code=first_p.get("currency_code") or "PKR",
+                            subtotal=float(sub_d),
+                            tax_total=float(tax_d),
+                            discount_total=float(disc_d),
+                            total=float(tot_d),
+                            supplier_invoice_ref=gk,
+                            notes=first_p.get("notes") or f"Imported ref {gk}",
+                            items=bill_items,
+                        )
+                        rec_id = str(created_bill["id"])
+                    elif et == "JOURNAL_ENTRIES":
+                        dr_tot = sum(_to_decimal(r["payload"].get("debit"), "0.00") for r in grp_rows)
+                        cr_tot = sum(_to_decimal(r["payload"].get("credit"), "0.00") for r in grp_rows)
+                        if abs(dr_tot - cr_tot) != Decimal("0.00"):
+                            raise ValueError(
+                                f"Voucher '{gk}' is unbalanced (debit={dr_tot}, credit={cr_tot})."
+                            )
+                        j_lines: List[Dict[str, Any]] = []
+                        first_p = grp_rows[0]["payload"]
+                        tx_date = str(first_p.get("transaction_date") or datetime.now(timezone.utc).date().isoformat())[:10]
+                        for r in grp_rows:
+                            lp = r["payload"]
+                            acct = accts_by_code.get(str(lp["account_code"]).strip())
+                            if not acct:
+                                raise ValueError(f"Account code '{lp['account_code']}' not found.")
+                            j_lines.append({
+                                "account_id": acct["id"],
+                                "description": str(lp.get("description") or f"Imported voucher {gk}"),
+                                "debit": float(_to_decimal(lp.get("debit"), "0.00")),
+                                "credit": float(_to_decimal(lp.get("credit"), "0.00")),
+                            })
+                        entry = await accounting_service.prepare_journal(
+                            organization_id=organization_id,
+                            transaction_date=tx_date,
+                            description=f"Imported JV {gk} ({job.get('filename')})",
+                            lines=j_lines,
+                            source_type="HISTORICAL_JOURNAL_IMPORT",
+                            source_id=job_id,
+                            currency_code=first_p.get("currency_code") or "PKR",
+                        )
+                        await accounting_service.validate_journal(entry_id=uuid.UUID(str(entry["id"])))
+                        await accounting_service.post_journal(entry_id=uuid.UUID(str(entry["id"])))
+                        rec_id = str(entry["id"])
+
+                    for idx_in_grp, r in enumerate(grp_rows):
+                        await update_one(
+                            "import_job_rows",
+                            row_id=uuid.UUID(str(r["id"])),
+                            organization_id=organization_id,
+                            data={
+                                "status": "IMPORTED",
+                                "target_record_id": rec_id,
+                                "error_code": None,
+                                "error_message": None,
+                                "attempts": attempts_base[idx_in_grp],
+                                "updated_at": now_iso,
+                            },
+                        )
+                        committed += 1
+                        batch_results.append({"row_index": r["row_index"], "status": "IMPORTED", "record_id": rec_id})
+                except Exception as exc:
+                    err_msg = str(exc)[:300]
+                    for idx_in_grp, r in enumerate(grp_rows):
+                        failed += 1
+                        await update_one(
+                            "import_job_rows",
+                            row_id=uuid.UUID(str(r["id"])),
+                            organization_id=organization_id,
+                            data={
+                                "status": "FAILED",
+                                "error_code": "COMMIT_ERROR",
+                                "error_message": err_msg,
+                                "attempts": attempts_base[idx_in_grp],
+                                "updated_at": now_iso,
+                            },
+                        )
+                        batch_results.append({"row_index": r["row_index"], "status": "FAILED", "error": err_msg})
+        else:
+            for r in candidates[:MAX_BATCH_SIZE]:
+                p = dict(r.get("payload") or {})
+                row_uuid = uuid.UUID(str(r["id"]))
+                attempts = int(r.get("attempts") or 0) + 1
+                try:
+                    rec_id: Optional[str] = None
+                    if et == "CHART_OF_ACCOUNTS":
+                        existing = await acct_repo.get_account_by_code(organization_id, code=str(p["code"]))
+                        if existing:
+                            rec_id = str(existing["id"])
+                        else:
+                            parent_id = None
+                            if p.get("parent_code"):
+                                par = await acct_repo.get_account_by_code(organization_id, code=str(p["parent_code"]))
+                                if par:
+                                    parent_id = uuid.UUID(str(par["id"]))
+                            created = await acct_repo.create_account(
+                                organization_id=organization_id,
+                                code=str(p["code"]),
+                                name=str(p["name"]),
+                                account_type=str(p["account_type"]),
+                                normal_balance=str(p.get("normal_balance") or "DEBIT"),
+                                parent_account_id=parent_id,
+                            )
+                            rec_id = str(created["id"])
+                    elif et == "CUSTOMERS":
+                        created = await customer_service.create(organization_id, **p)
+                        rec_id = str(created["id"])
+                    elif et == "SUPPLIERS":
+                        created = await supplier_service.create(organization_id, **p)
+                        rec_id = str(created["id"])
+                    elif et == "PRODUCTS":
+                        created = await product_service.create(
+                            organization_id,
                             name=str(p["name"]),
-                            account_type=str(p["account_type"]),
-                            normal_balance=str(p.get("normal_balance") or "DEBIT"),
-                            parent_account_id=parent_id,
+                            product_code=p.get("product_code"),
+                            description=p.get("description"),
+                            unit=p.get("unit"),
+                            is_stock_tracked=bool(p.get("is_stock_tracked", True)),
+                            is_inventory=bool(p.get("is_inventory", True)),
+                            unit_price=float(_to_decimal(p.get("unit_price"), "0.00")),
+                            cost_price=float(_to_decimal(p["cost_price"], "0.00")) if p.get("cost_price") is not None else None,
                         )
                         rec_id = str(created["id"])
-                elif et == "CUSTOMERS":
-                    created = await customer_service.create(organization_id, **p)
-                    rec_id = str(created["id"])
-                elif et == "SUPPLIERS":
-                    created = await supplier_service.create(organization_id, **p)
-                    rec_id = str(created["id"])
-                elif et == "PRODUCTS":
-                    created = await product_service.create(
-                        organization_id,
-                        name=str(p["name"]),
-                        product_code=p.get("product_code"),
-                        description=p.get("description"),
-                        unit=p.get("unit"),
-                        is_stock_tracked=bool(p.get("is_stock_tracked", True)),
-                        is_inventory=bool(p.get("is_inventory", True)),
-                        unit_price=float(_to_decimal(p.get("unit_price"), "0.00")),
-                        cost_price=float(_to_decimal(p["cost_price"], "0.00")) if p.get("cost_price") is not None else None,
-                    )
-                    rec_id = str(created["id"])
+                    elif et == "FIXED_ASSETS":
+                        created_fa = await fixed_asset_service.register_asset(
+                            organization_id,
+                            name=str(p["name"]),
+                            purchase_cost=float(_to_decimal(p["purchase_cost"], "0.00")),
+                            transaction_date=p.get("transaction_date"),
+                            payment_method=str(p.get("payment_method") or "CASH"),
+                            supplier_name=p.get("supplier_name"),
+                            asset_account_name=p.get("asset_account_name"),
+                            useful_life_years=p.get("useful_life_years"),
+                            depreciation_method=str(p.get("depreciation_method") or "STRAIGHT_LINE"),
+                            salvage_value=float(_to_decimal(p.get("salvage_value"), "0.00")),
+                            description=p.get("description"),
+                        )
+                        asset_obj = created_fa.get("asset") if isinstance(created_fa, dict) and isinstance(created_fa.get("asset"), dict) else created_fa
+                        rec_id = str(asset_obj["id"]) if isinstance(asset_obj, dict) and asset_obj.get("id") else None
 
-                await update_one(
-                    "import_job_rows",
-                    row_id=row_uuid,
-                    organization_id=organization_id,
-                    data={
-                        "status": "IMPORTED",
-                        "target_record_id": rec_id,
-                        "error_code": None,
-                        "error_message": None,
-                        "attempts": attempts,
-                        "updated_at": now_iso,
-                    },
-                )
-                committed += 1
-                batch_results.append({"row_index": r["row_index"], "status": "IMPORTED", "record_id": rec_id})
-            except Exception as exc:
-                failed += 1
-                err_msg = str(exc)[:300]
-                await update_one(
-                    "import_job_rows",
-                    row_id=row_uuid,
-                    organization_id=organization_id,
-                    data={
-                        "status": "FAILED",
-                        "error_code": "COMMIT_ERROR",
-                        "error_message": err_msg,
-                        "attempts": attempts,
-                        "updated_at": now_iso,
-                    },
-                )
-                batch_results.append({"row_index": r["row_index"], "status": "FAILED", "error": err_msg})
+                    await update_one(
+                        "import_job_rows",
+                        row_id=row_uuid,
+                        organization_id=organization_id,
+                        data={
+                            "status": "IMPORTED",
+                            "target_record_id": rec_id,
+                            "error_code": None,
+                            "error_message": None,
+                            "attempts": attempts,
+                            "updated_at": now_iso,
+                        },
+                    )
+                    committed += 1
+                    batch_results.append({"row_index": r["row_index"], "status": "IMPORTED", "record_id": rec_id})
+                except Exception as exc:
+                    failed += 1
+                    err_msg = str(exc)[:300]
+                    await update_one(
+                        "import_job_rows",
+                        row_id=row_uuid,
+                        organization_id=organization_id,
+                        data={
+                            "status": "FAILED",
+                            "error_code": "COMMIT_ERROR",
+                            "error_message": err_msg,
+                            "attempts": attempts,
+                            "updated_at": now_iso,
+                        },
+                    )
+                    batch_results.append({"row_index": r["row_index"], "status": "FAILED", "error": err_msg})
 
     # Refresh totals on job header
     refreshed = await fetch_many(
@@ -804,6 +1253,30 @@ async def commit_batch(
         "failed_rows": fail_cnt,
         "results": batch_results,
     }
+
+
+async def retry_failed_rows(organization_id: uuid.UUID, *, job_id: uuid.UUID) -> Dict[str, Any]:
+    """Reset FAILED rows back to VALID and immediately re-commit them."""
+    rows = await fetch_many(
+        "import_job_rows",
+        filters={"job_id": str(job_id), "organization_id": str(organization_id)},
+        select="id, row_index, status",
+        limit=10000,
+    )
+    failed_indices: List[int] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for r in (rows or []):
+        if r.get("status") == "FAILED":
+            await update_one(
+                "import_job_rows",
+                row_id=uuid.UUID(str(r["id"])),
+                organization_id=organization_id,
+                data={"status": "VALID", "error_code": None, "error_message": None, "updated_at": now_iso},
+            )
+            failed_indices.append(int(r["row_index"]))
+    if not failed_indices:
+        return {"job_id": str(job_id), "committed": 0, "failed": 0, "results": []}
+    return await commit_batch(organization_id, job_id=job_id, row_indices=failed_indices)
 
 
 async def get_import_job(organization_id: uuid.UUID, *, job_id: uuid.UUID) -> Dict[str, Any]:

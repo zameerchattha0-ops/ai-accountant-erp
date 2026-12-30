@@ -110,3 +110,77 @@ class TestBatchValidationAndIndividualCommit:
         ):
             with pytest.raises(ValueError, match="do not balance"):
                 await svc.commit_batch(org_id, job_id=job_id)
+
+
+class TestPhase2GroupedImports:
+    @pytest.mark.asyncio
+    async def test_grouped_invoices_commit_multi_line_and_isolate_missing_customer(self):
+        org_id = uuid.uuid4()
+        job_id = uuid.uuid4()
+        cust_id = str(uuid.uuid4())
+        inv_id = str(uuid.uuid4())
+        job = {"id": str(job_id), "organization_id": str(org_id), "entity_type": "INVOICES", "filename": "inv.csv"}
+        rows = [
+            {"id": str(uuid.uuid4()), "row_index": 0, "status": "VALID", "attempts": 0, "payload": {"invoice_ref": "INV-1", "customer_name": "Alpha Co", "description": "Item A", "quantity": "2.00", "unit_price": "100.00", "tax_amount": "36.00", "discount_amount": "0.00"}},
+            {"id": str(uuid.uuid4()), "row_index": 1, "status": "VALID", "attempts": 0, "payload": {"invoice_ref": "INV-1", "customer_name": "Alpha Co", "description": "Item B", "quantity": "1.00", "unit_price": "50.00", "tax_amount": "9.00", "discount_amount": "0.00"}},
+            {"id": str(uuid.uuid4()), "row_index": 2, "status": "VALID", "attempts": 0, "payload": {"invoice_ref": "INV-2", "customer_name": "Ghost Co", "description": "Item C", "quantity": "1.00", "unit_price": "10.00", "tax_amount": "0.00", "discount_amount": "0.00"}},
+        ]
+
+        create_mock = AsyncMock(return_value={"id": inv_id})
+        with (
+            patch.object(svc, "fetch_one", new=AsyncMock(return_value=job)),
+            patch.object(
+                svc,
+                "fetch_many",
+                new=AsyncMock(
+                    side_effect=[
+                        rows,
+                        [{"id": cust_id, "name": "Alpha Co"}],
+                        [{"status": "IMPORTED"}, {"status": "IMPORTED"}, {"status": "FAILED"}],
+                    ]
+                ),
+            ),
+            patch.object(svc, "update_one", new=AsyncMock(return_value={})),
+            patch("app.services.invoice_service.create_invoice", new=create_mock),
+        ):
+            res = await svc.commit_batch(org_id, job_id=job_id)
+
+        assert res["committed"] == 2
+        assert res["failed"] == 1
+        assert res["status"] == "PARTIAL"
+        create_mock.assert_awaited_once()
+        kw = create_mock.call_args.kwargs
+        assert kw["subtotal"] == 250.0
+        assert kw["tax_total"] == 45.0
+        assert kw["total"] == 295.0
+        assert len(kw["items"]) == 2
+
+    @pytest.mark.asyncio
+    async def test_grouped_journals_rejects_unbalanced_voucher(self):
+        org_id = uuid.uuid4()
+        job_id = uuid.uuid4()
+        job = {"id": str(job_id), "organization_id": str(org_id), "entity_type": "JOURNAL_ENTRIES", "filename": "jv.csv"}
+        rows = [
+            {"id": str(uuid.uuid4()), "row_index": 0, "status": "VALID", "attempts": 0, "payload": {"voucher_no": "JV-9", "account_code": "1000", "debit": "500.00", "credit": "0.00"}},
+            {"id": str(uuid.uuid4()), "row_index": 1, "status": "VALID", "attempts": 0, "payload": {"voucher_no": "JV-9", "account_code": "4000", "debit": "0.00", "credit": "400.00"}},
+        ]
+        with (
+            patch.object(svc, "fetch_one", new=AsyncMock(return_value=job)),
+            patch.object(
+                svc,
+                "fetch_many",
+                new=AsyncMock(
+                    side_effect=[
+                        rows,
+                        [{"id": str(uuid.uuid4()), "code": "1000", "name": "Cash"}, {"id": str(uuid.uuid4()), "code": "4000", "name": "Sales"}],
+                        [{"status": "FAILED"}, {"status": "FAILED"}],
+                    ]
+                ),
+            ),
+            patch.object(svc, "update_one", new=AsyncMock(return_value={})),
+        ):
+            res = await svc.commit_batch(org_id, job_id=job_id)
+
+        assert res["committed"] == 0
+        assert res["failed"] == 2
+        assert "unbalanced" in res["results"][0]["error"]

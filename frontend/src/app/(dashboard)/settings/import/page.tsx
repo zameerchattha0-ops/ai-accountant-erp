@@ -19,6 +19,7 @@ import {
   commitImportBatch,
   createImportJob,
   getImportJob,
+  retryFailedImportRows,
   validateImportBatch,
   type ImportEntityType,
   type ImportHeaderAnalysis,
@@ -43,6 +44,10 @@ const ENTITY_OPTIONS: { id: ImportEntityType; label: string; hint: string }[] = 
   { id: "SUPPLIERS", label: "3. Suppliers", hint: "Vendor master with NTN, STRN, and filer status" },
   { id: "PRODUCTS", label: "4. Products / Inventory", hint: "SKU catalogue with prices, UOM, and FBR HS codes" },
   { id: "OPENING_BALANCES", label: "5. Opening Trial Balance", hint: "Balanced opening Dr/Cr cutover entry (must sum to 0.00 diff)" },
+  { id: "FIXED_ASSETS", label: "6. Fixed Assets", hint: "PPE register with purchase cost, life, and depreciation method" },
+  { id: "INVOICES", label: "7. Sales Invoices (Multi-line)", hint: "Grouped by invoice_ref so multi-line invoices never split" },
+  { id: "PURCHASE_BILLS", label: "8. Purchase Bills (Multi-line)", hint: "Grouped by bill_ref so multi-line vendor bills never split" },
+  { id: "JOURNAL_ENTRIES", label: "9. Historical Journals", hint: "Grouped by voucher_no with per-voucher Dr/Cr balance check" },
 ];
 
 const BATCH_SIZE = 50;
@@ -486,6 +491,33 @@ export default function ErpImportWizardPage() {
                 Commit Valid Rows Individually
               </button>
             ) : null}
+
+            {job.failed_rows > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  void (async () => {
+                    setBusy(true);
+                    setError(null);
+                    try {
+                      await retryFailedImportRows(job.id);
+                      const details = await getImportJob(job.id);
+                      setJob(details.job);
+                      setFailedSample(details.failed_sample);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Retry failed.");
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-ai-200 bg-ai-50 text-xs font-medium text-ai-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Retry Failed
+              </button>
+            )}
 
             {failedSample.length > 0 && (
               <button

@@ -2900,6 +2900,20 @@ async def get_import_job_endpoint(
         raise HTTPException(status_code=404, detail=str(exc))
 
 
+@app.post("/api/imports/jobs/{job_id}/retry-failed")
+async def retry_import_failed_endpoint(
+    job_id: uuid.UUID,
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import import_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        return await import_service.retry_failed_rows(auth.organization_id, job_id=job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------

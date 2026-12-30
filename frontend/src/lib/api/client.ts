@@ -1215,7 +1215,11 @@ export type ImportEntityType =
   | "CUSTOMERS"
   | "SUPPLIERS"
   | "PRODUCTS"
-  | "OPENING_BALANCES";
+  | "OPENING_BALANCES"
+  | "FIXED_ASSETS"
+  | "INVOICES"
+  | "PURCHASE_BILLS"
+  | "JOURNAL_ENTRIES";
 
 export interface ImportHeaderAnalysis {
   entity_type: ImportEntityType;
@@ -1312,5 +1316,15 @@ export async function getImportJob(jobId: string): Promise<{
   }[];
 }> {
   return fetchApi(`/api/imports/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export async function retryFailedImportRows(jobId: string): Promise<{
+  job_id: string;
+  committed: number;
+  failed: number;
+}> {
+  return fetchApi(`/api/imports/jobs/${encodeURIComponent(jobId)}/retry-failed`, {
+    method: "POST",
+  });
 }
 
