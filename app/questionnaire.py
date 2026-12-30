@@ -1700,7 +1700,7 @@ def parse_model_question_text(text: str, intent: str = "") -> Optional[Questionn
             # (e.g. "JV-000074 — posted 27 Oct 2026...", "INV-00001...", "Office supplies expense...")
             if re.match(r"^(?:JV-\d+|INV-\d+|BILL-\d+|PO-\d+|PRD-\d+|EMP-\d+|SUP-\d+|CUST-\d+|RET-\d+)\b", block, re.I):
                 continue
-            if "?" not in block and not re.search(r"\b(?:please|confirm|specify|tell me|choose|select|state|what is|which|how was|how should|whether|missing)\b", block, re.I):
+            if "?" not in block and not re.search(r"\b(?:please|confirm|specify|tell me|choose|select|state|what is|which|how was|how should|whether|missing|integration method|fbr_pral_di|licensed_integrator|fbr_tier1_pos|sandbox|production)\b", block, re.I):
                 continue
 
             # Look for sub-options inside the question block, e.g. "- (a) ...", "(a) ...", "a) ..."

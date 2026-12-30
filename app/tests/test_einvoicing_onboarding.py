@@ -262,8 +262,8 @@ class TestEinvoicingAgentToolsAndRouting:
         sample_turn2 = (
             "Your organisation is not yet linked to FBR e-invoicing (status: NOT_CONFIGURED).\n\n"
             "Please provide the following:\n"
-            "1. Integration method - FBR_PRAL_DI (direct), LICENSED_INTEGRATOR, or FBR_TIER1_POS?\n"
-            "2. Environment - SANDBOX (recommended) or PRODUCTION?\n"
+            "1. Integration method - FBR_PRAL_DI (direct), LICENSED_INTEGRATOR, or FBR_TIER1_POS.\n"
+            "2. Environment - SANDBOX (recommended) or PRODUCTION.\n"
             "3. Whether finalized invoices should auto-submit to FBR (default is manual submit per invoice)."
         )
         parsed = parse_model_question_text(sample_turn2, intent="configure_einvoicing")
