@@ -1148,10 +1148,27 @@ async def commit_batch(
                             )
                             rec_id = str(created["id"])
                     elif et == "CUSTOMERS":
-                        created = await customer_service.create(organization_id, **p)
+                        _PARTY_KEYS = (
+                            "name", "email", "phone", "legal_name", "tax_number",
+                            "strn", "sales_tax_status", "currency_code", "payment_terms_days", "notes",
+                        )
+                        cust_kw = {k: p[k] for k in _PARTY_KEYS if k in p and p[k] is not None}
+                        created = await customer_service.create(organization_id, **cust_kw)
                         rec_id = str(created["id"])
+                        if p.get("province"):
+                            await update_one(
+                                "customers",
+                                row_id=uuid.UUID(rec_id),
+                                organization_id=organization_id,
+                                data={"province": str(p["province"]).strip()},
+                            )
                     elif et == "SUPPLIERS":
-                        created = await supplier_service.create(organization_id, **p)
+                        _PARTY_KEYS = (
+                            "name", "email", "phone", "legal_name", "tax_number",
+                            "strn", "sales_tax_status", "currency_code", "payment_terms_days", "notes",
+                        )
+                        sup_kw = {k: p[k] for k in _PARTY_KEYS if k in p and p[k] is not None}
+                        created = await supplier_service.create(organization_id, **sup_kw)
                         rec_id = str(created["id"])
                     elif et == "PRODUCTS":
                         created = await product_service.create(

@@ -63,7 +63,7 @@ class TestBatchValidationAndIndividualCommit:
         org_id = uuid.uuid4()
         job_id = uuid.uuid4()
         job = {"id": str(job_id), "organization_id": str(org_id), "entity_type": "CUSTOMERS", "filename": "cust.csv"}
-        r1 = {"id": str(uuid.uuid4()), "row_index": 0, "status": "VALID", "payload": {"name": "Alpha Foods"}, "attempts": 0}
+        r1 = {"id": str(uuid.uuid4()), "row_index": 0, "status": "VALID", "payload": {"name": "Alpha Foods", "province": "Punjab", "address": None}, "attempts": 0}
         r2 = {"id": str(uuid.uuid4()), "row_index": 1, "status": "VALID", "payload": {"name": "Bad Row"}, "attempts": 0}
 
         async def _fake_create(organization_id, **kw):
@@ -184,3 +184,46 @@ class TestPhase2GroupedImports:
         assert res["committed"] == 0
         assert res["failed"] == 2
         assert "unbalanced" in res["results"][0]["error"]
+
+    @pytest.mark.asyncio
+    async def test_customer_commit_filters_address_and_updates_province(self):
+        org_id = uuid.uuid4()
+        job_id = uuid.uuid4()
+        cust_id = str(uuid.uuid4())
+        job = {"id": str(job_id), "organization_id": str(org_id), "entity_type": "CUSTOMERS", "filename": "cust.csv"}
+        rows = [
+            {
+                "id": str(uuid.uuid4()),
+                "row_index": 0,
+                "status": "VALID",
+                "attempts": 0,
+                "payload": {
+                    "name": "Alpha Dairy Buyers",
+                    "email": "alpha@dairy.pk",
+                    "phone": "03001234567",
+                    "tax_number": "1234567-8",
+                    "province": "Punjab",
+                    "address": None,
+                    "currency_code": "PKR",
+                    "payment_terms_days": 30,
+                },
+            }
+        ]
+        create_mock = AsyncMock(return_value={"id": cust_id})
+        update_mock = AsyncMock(return_value={})
+        with (
+            patch.object(svc, "fetch_one", new=AsyncMock(return_value=job)),
+            patch.object(svc, "fetch_many", new=AsyncMock(side_effect=[rows, [{"status": "IMPORTED"}]])),
+            patch.object(svc, "update_one", new=update_mock),
+            patch("app.services.customer_service.create", new=create_mock),
+        ):
+            res = await svc.commit_batch(org_id, job_id=job_id)
+
+        assert res["committed"] == 1
+        assert res["failed"] == 0
+        assert "address" not in create_mock.call_args.kwargs
+        assert "province" not in create_mock.call_args.kwargs
+        assert any(
+            call.args and call.args[0] == "customers" and call.kwargs.get("data") == {"province": "Punjab"}
+            for call in update_mock.call_args_list
+        )
