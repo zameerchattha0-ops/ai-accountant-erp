@@ -1764,3 +1764,110 @@ class TestStressWaveP0P1Fixes:
 
         cap_opts = dict(qmod.QUESTION_BANK["capitalization_decision"].options)
         assert cap_opts["CAPITALIZE"] == "Capitalize as Fixed Asset (extends life or capacity)"
+
+    def test_s7_s6_delta_preview_s3_bearer_plants_s2_unsplit_compound_s9_options_and_s4_phrases(self):
+        from app.living_draft import build_living_draft
+        from app.conversational_manager import author_single_focused_question
+        import app.questionnaire as qmod
+
+        # S7: impairment preview uses carrying_amount - recoverable_amount (1,200,000 - 800,000 = 400,000)
+        imp = build_living_draft(
+            intent="impair_fixed_asset",
+            nature="FIXED_ASSET",
+            entities={
+                "asset_name": "tractor",
+                "carrying_amount": 1200000.0,
+                "recoverable_amount": 800000.0,
+                "amount": 800000.0,
+            },
+        )
+        assert len(imp.voucher_preview) == 2
+        assert imp.voucher_preview[0].debit == 400000.0
+        assert imp.voucher_preview[1].credit == 400000.0
+
+        # S6: downward revaluation preview splits OCI surplus first, excess to P&L
+        reval_down = build_living_draft(
+            intent="revalue_fixed_asset",
+            nature="FIXED_ASSET",
+            entities={
+                "asset_name": "building",
+                "carrying_amount": 1000000.0,
+                "new_fair_value": 700000.0,
+                "revaluation_surplus_balance": 100000.0,
+            },
+        )
+        assert len(reval_down.voucher_preview) == 3
+        assert reval_down.voucher_preview[0].debit == 100000.0
+        assert reval_down.voucher_preview[1].debit == 200000.0
+        assert reval_down.voucher_preview[2].credit == 300000.0
+
+        # S3: mango trees for fruit production -> 1580 Bearer Plants (NOT 1510 Computer & IT via "fruit ")
+        mango = build_living_draft(
+            intent="register_fixed_asset",
+            nature="FIXED_ASSET",
+            entities={"item_description": "Mango trees for fruit production", "amount": 500000.0},
+        )
+        assert "1580" in mango.voucher_preview[0].account_name
+        assert "Computer & IT" not in mango.voucher_preview[0].account_name
+
+        # S3: date question has no raw ** markdown
+        q_date = author_single_focused_question(
+            field_to_ask="transaction_date",
+            intent="register_fixed_asset",
+            entities={"item_description": "Mango trees for fruit production"},
+        )
+        assert "**" not in q_date.question_text
+
+        # S2: multi-item descriptions with zero per-line amounts keep one combined balanced debit line under Repairs & Maintenance
+        s2 = build_living_draft(
+            intent="create_compound_journal",
+            nature="COMPOUND",
+            entities={
+                "amount": 120000.0,
+                "payment_method": "CASH",
+                "line_items": [
+                    {"description": "Painting of farm shed walls", "amount": 0},
+                    {"description": "Routine cleaning", "amount": 0},
+                ],
+            },
+        )
+        assert len(s2.voucher_preview) == 2
+        assert s2.voucher_preview[0].debit == 120000.0
+        assert s2.voucher_preview[1].credit == 120000.0
+        assert "Repairs & Maintenance" in s2.voucher_preview[0].account_name
+        assert "Office Supplies" not in s2.voucher_preview[0].account_name
+
+        # S9: sanitize payment options strips raw BANK and removes On Credit on receipts
+        q_rcpt = qmod.build_questionnaire(
+            missing_fields=["payment_type"],
+            intent="record_receipt",
+            entities={"amount": 300000.0, "description": "client paid upfront deferred revenue"},
+        )
+        labels = [lbl for _, lbl in q_rcpt.questions[0].options]
+        assert "On Credit (Pay Later)" not in labels
+        assert "BANK" not in labels
+        assert any("bank transfer" in lbl.lower() for lbl in labels)
+        rendered_rcpt = q_rcpt.render_text() or ""
+        assert "On Credit (Pay Later)" not in rendered_rcpt
+        assert "Options: " in rendered_rcpt and ", BANK," not in rendered_rcpt
+
+        # S9: explicit raw BANK label from LLM also normalizes
+        sanitized = qmod._sanitize_payment_specs(
+            [
+                qmod.QuestionSpec(
+                    field="payment_type",
+                    kind=qmod.KIND_CHOICE,
+                    question="How did the client pay the advance?",
+                    options=(("CASH", "Cash in Hand"), ("BANK", "BANK"), ("CREDIT", "On Credit (Pay Later)")),
+                )
+            ],
+            is_receipt=True,
+        )
+        s_labels = [lbl for _, lbl in sanitized[0].options]
+        assert s_labels == ["Cash in Hand", "Bank Transfer / Online"]
+
+        # S4: verify agent.py guard contains exact live phrases
+        from pathlib import Path
+        agent_src = Path("app/agent.py").read_text(encoding="utf-8")
+        assert '"before i can post"' in agent_src
+        assert '"i need the fair value"' in agent_src

@@ -403,7 +403,7 @@ def author_single_focused_question(
     # 6. TRANSACTION DATE
     # -----------------------------------------------------------------------
     if field_to_ask in ("transaction_date", "expense_date", "date_of_joining"):
-        q_text = f"What was the transaction date for **{item_desc}**? (Reply Today, Yesterday, or a specific date)"
+        q_text = f"What was the transaction date for {item_desc}? (Reply Today, Yesterday, or a specific date)"
         chips = ["Today", "Yesterday"]
         return ProgressiveQuestion(
             primary_field="transaction_date",

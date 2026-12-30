@@ -702,6 +702,14 @@ def build_questionnaire(
             )
         else:
             specs.append(base)
+    specs = _sanitize_payment_specs(
+        specs,
+        is_receipt=_is_receipt_context(
+            intent=intent,
+            entities=ents,
+            question=" ".join(q.question for q in specs),
+        ),
+    )
     return Questionnaire(intent=intent, questions=specs)
 
 
@@ -1132,6 +1140,95 @@ def validate_authored_questions(
     return out
 
 
+def _is_receipt_context(
+    intent: str = "",
+    user_request: str = "",
+    entities: Optional[Dict[str, Any]] = None,
+    question: str = "",
+) -> bool:
+    ents = entities or {}
+    blob = " ".join(
+        str(x or "")
+        for x in (
+            intent,
+            user_request,
+            question,
+            ents.get("description"),
+            ents.get("item_description"),
+            ents.get("raw_text"),
+            ents.get("account_name"),
+        )
+    ).lower()
+    return any(
+        k in blob
+        for k in (
+            "record_receipt",
+            "customer advance",
+            "client paid",
+            "client pay",
+            "customer paid",
+            "customer pay",
+            "deferred revenue",
+            "contract liability",
+            "unearned revenue",
+            "upfront",
+        )
+    )
+
+
+_PAYMENT_LABEL_MAP = {
+    "BANK": "Bank Transfer / Online",
+    "BANK_TRANSFER": "Bank Transfer / Online",
+    "CASH": "Cash in Hand",
+    "CHEQUE": "Cheque",
+    "CHECK": "Cheque",
+    "CARD": "Card / Mobile Wallet",
+    "CREDIT": "On Credit (Pay Later)",
+    "SPLIT": "Partial / Split",
+}
+
+
+def _sanitize_payment_specs(
+    specs: List[QuestionSpec],
+    *,
+    is_receipt: bool = False,
+) -> List[QuestionSpec]:
+    out: List[QuestionSpec] = []
+    for q in specs:
+        if q.field not in ("payment_type", "payment_method", "settlement_position") or not q.options:
+            out.append(q)
+            continue
+        cleaned_opts: List[Tuple[str, str]] = []
+        for val, lbl in q.options:
+            v_str = str(val or "").strip()
+            l_str = str(lbl or "").strip()
+            v_up = v_str.upper()
+            l_up = l_str.upper()
+            if is_receipt and (
+                v_up == "CREDIT"
+                or "on credit" in l_str.lower()
+                or "pay later" in l_str.lower()
+            ):
+                continue
+            if l_str.isupper() and l_str in _PAYMENT_LABEL_MAP:
+                l_str = _PAYMENT_LABEL_MAP[l_str]
+            if is_receipt:
+                l_str = re.sub(r"\s*\(?\s*tax risk[^)]*\)?", "", l_str, flags=re.IGNORECASE)
+                l_str = re.sub(r"\s*u/s\s*73", "", l_str, flags=re.IGNORECASE).strip()
+            cleaned_opts.append((v_str, l_str))
+        out.append(
+            QuestionSpec(
+                field=q.field,
+                kind=q.kind,
+                question=q.question,
+                options=tuple(cleaned_opts) or q.options,
+                answer_hint=q.answer_hint,
+                why=q.why,
+            )
+        )
+    return out
+
+
 def questionnaire_from_authored(
     payload: Any,
     intent: str = "",
@@ -1156,6 +1253,15 @@ def questionnaire_from_authored(
         first_line = text.splitlines()[0].strip() if text else ""
         if first_line and not re.match(r"^\d+[.)]\s", first_line):
             intro = first_line[:200]
+        specs = _sanitize_payment_specs(
+            specs,
+            is_receipt=_is_receipt_context(
+                intent=intent,
+                user_request=text,
+                entities=known,
+                question=" ".join(q.question for q in specs),
+            ),
+        )
         return Questionnaire(
             intent=intent, intro=intro or QUESTIONNAIRE_INTRO,
             questions=specs, source="reasoning_llm",
@@ -1481,6 +1587,15 @@ async def author_questionnaire(
                 for q in specs
             ]
     intro = _clean_text(payload.get("intro"), 1200) or QUESTIONNAIRE_INTRO
+    specs = _sanitize_payment_specs(
+        specs,
+        is_receipt=_is_receipt_context(
+            intent=intent,
+            user_request=user_request,
+            entities=entities,
+            question=" ".join(q.question for q in specs),
+        ),
+    )
     log.info("questionnaire.authored", fields=[q.field for q in specs])
     return Questionnaire(
         intent=intent,

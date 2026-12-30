@@ -5246,13 +5246,17 @@ def _confirmation_summary(plan, *, document_type: Optional[str] = None) -> str:
         else:
             bits = [f"record {intent_label}"]
 
-    amount = entities.get("amount")
+    _imp_amt = entities.get("impairment_loss")
+    _reval_delta = entities.get("revaluation_delta")
+    amount = _imp_amt if _imp_amt is not None else (_reval_delta if _reval_delta is not None else entities.get("amount"))
 
-    if amount:
+    if amount is not None:
 
         try:
 
-            bits.append(f"amount {float(amount):,.0f} PKR")
+            _amt_f = abs(float(amount))
+            if _amt_f > 0:
+                bits.append(f"amount {_amt_f:,.0f} PKR")
 
         except (TypeError, ValueError):
 
@@ -13843,16 +13847,60 @@ async def execute(
 
             })
 
+            _conf_ents = dict(execution_plan.extracted_entities or {})
+            if execution_plan.intent in ("impair_fixed_asset", "revalue_fixed_asset"):
+                try:
+                    from app.services.ifrs_subledger_service import _resolve_asset, _effective_carrying_amount
+                    _asset_row = await _resolve_asset(
+                        organization_id,
+                        asset_id=_conf_ents.get("asset_id"),
+                        asset_name=_conf_ents.get("asset_name") or _conf_ents.get("item_description"),
+                    )
+                    if _asset_row:
+                        _carrying = _effective_carrying_amount(_asset_row)
+                        _conf_ents["carrying_amount"] = _carrying
+                        _conf_ents["revaluation_surplus_balance"] = float(
+                            _asset_row.get("revaluation_surplus_balance") or 0.0
+                        )
+                        if execution_plan.intent == "impair_fixed_asset":
+                            _rec = float(
+                                _conf_ents.get("recoverable_amount")
+                                or _conf_ents.get("amount")
+                                or 0.0
+                            )
+                            _conf_ents["recoverable_amount"] = _rec
+                            _conf_ents["impairment_loss"] = round(max(0.0, _carrying - _rec), 2)
+                        else:
+                            _fv = float(
+                                _conf_ents.get("new_fair_value")
+                                or _conf_ents.get("amount")
+                                or 0.0
+                            )
+                            _conf_ents["new_fair_value"] = _fv
+                            _conf_ents["revaluation_delta"] = round(_fv - _carrying, 2)
+                        execution_plan.extracted_entities.update({
+                            k: _conf_ents[k]
+                            for k in (
+                                "carrying_amount",
+                                "revaluation_surplus_balance",
+                                "impairment_loss",
+                                "revaluation_delta",
+                            )
+                            if k in _conf_ents
+                        })
+                except Exception as _as_err:
+                    log.warning("agent.confirmation_asset_lookup_failed", error=str(_as_err)[:160])
+
             _conf_ld = None
             try:
                 from app.living_draft import build_living_draft
                 _conf_ld_obj = build_living_draft(
                     intent=execution_plan.intent,
-                    entities=execution_plan.extracted_entities,
+                    entities=_conf_ents,
                     missing_fields=[],
                     nature=(
                         getattr(classification, "transaction_nature", None)
-                        or execution_plan.extracted_entities.get("transaction_nature")
+                        or _conf_ents.get("transaction_nature")
                     ),
                     session_phase="AWAITING_CONFIRMATION",
                 )
@@ -15242,12 +15290,22 @@ async def execute(
                             "please tell me",
                             "please provide",
                             "before i post",
+                            "before i can post",
                             "before i record",
+                            "before i can record",
+                            "before posting",
+                            "before recording",
                             "once you give me",
                             "once you confirm",
                             "i need the following",
                             "i need three facts",
                             "i need a value",
+                            "i need the fair value",
+                            "i need the recoverable",
+                            "i need the amount",
+                            "to post this entry, i need",
+                            "to record this, i need",
+                            "to proceed, i need",
                             "what is the fair value",
                         )
                     )

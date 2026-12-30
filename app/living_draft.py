@@ -413,7 +413,8 @@ def _generate_voucher_preview(
     entities: Dict[str, Any],
 ) -> List[VoucherLinePreview]:
     """Synthesize debit/credit double-entry lines for the voucher card preview."""
-    if not total_amount or total_amount <= 0 or "Non-Posting" in document_type:
+    _is_non_cash_doc = any(k in document_type.lower() for k in ("impairment voucher", "revaluation voucher"))
+    if "Non-Posting" in document_type or (not _is_non_cash_doc and (not total_amount or total_amount <= 0)):
         return []
 
     lines: List[VoucherLinePreview] = []
@@ -484,29 +485,71 @@ def _generate_voucher_preview(
 
     # -0.75. NON-CASH ASSET IMPAIRMENT (IAS 36) / REVALUATION (IAS 16)
     if "impairment voucher" in document_type.lower():
-        if total_amount > 0:
-            lines.append(VoucherLinePreview(
-                account_name="6820 - Impairment Loss on Assets (OCI first if revalued)",
-                account_code="6820",
-                debit=total_amount,
-                credit=0.0,
-                description=f"IAS 36 impairment: {item_desc}",
-            ))
+        _carrying = entities.get("carrying_amount") or entities.get("book_value")
+        _rec = entities.get("recoverable_amount")
+        if _carrying is not None and _rec is not None:
+            try:
+                _loss = round(max(0.0, float(_carrying) - float(_rec)), 2)
+            except (TypeError, ValueError):
+                _loss = float(total_amount or 0.0)
+        elif entities.get("impairment_loss") is not None:
+            try:
+                _loss = round(max(0.0, float(entities["impairment_loss"])), 2)
+            except (TypeError, ValueError):
+                _loss = float(total_amount or 0.0)
+        else:
+            _loss = float(total_amount or 0.0)
+
+        if _loss > 0:
+            _prior_surplus = float(entities.get("revaluation_surplus_balance") or 0.0)
+            _oci_used = round(min(_loss, max(0.0, _prior_surplus)), 2)
+            _pnl_loss = round(_loss - _oci_used, 2)
+            if _oci_used > 0:
+                lines.append(VoucherLinePreview(
+                    account_name="3300 - Revaluation Surplus (OCI)",
+                    account_code="3300",
+                    debit=_oci_used,
+                    credit=0.0,
+                    description=f"OCI surplus offset: {item_desc}",
+                ))
+            if _pnl_loss > 0:
+                lines.append(VoucherLinePreview(
+                    account_name="6820 - Impairment Loss on Assets (OCI first if revalued)",
+                    account_code="6820",
+                    debit=_pnl_loss,
+                    credit=0.0,
+                    description=f"IAS 36 impairment: {item_desc}",
+                ))
             lines.append(VoucherLinePreview(
                 account_name="1590 - Accumulated Impairment - PPE",
                 account_code="1590",
                 debit=0.0,
-                credit=total_amount,
+                credit=_loss,
                 description=f"Reduce carrying value: {item_desc}",
             ))
         return lines
 
     if "revaluation voucher" in document_type.lower():
-        if total_amount > 0:
+        _carrying = entities.get("carrying_amount") or entities.get("book_value")
+        _fv = entities.get("new_fair_value")
+        if _carrying is not None and _fv is not None:
+            try:
+                _delta = round(float(_fv) - float(_carrying), 2)
+            except (TypeError, ValueError):
+                _delta = float(total_amount or 0.0)
+        elif entities.get("revaluation_delta") is not None:
+            try:
+                _delta = round(float(entities["revaluation_delta"]), 2)
+            except (TypeError, ValueError):
+                _delta = float(total_amount or 0.0)
+        else:
+            _delta = float(total_amount or 0.0)
+
+        if _delta > 0:
             lines.append(VoucherLinePreview(
                 account_name="1500 - Property, Plant & Equipment",
                 account_code="1500",
-                debit=total_amount,
+                debit=_delta,
                 credit=0.0,
                 description=f"IAS 16 revaluation adjustment: {item_desc}",
             ))
@@ -514,8 +557,36 @@ def _generate_voucher_preview(
                 account_name="3300 - Revaluation Surplus (OCI)",
                 account_code="3300",
                 debit=0.0,
-                credit=total_amount,
+                credit=_delta,
                 description=f"Revaluation surplus (Equity / OCI): {item_desc}",
+            ))
+        elif _delta < 0:
+            _down = round(abs(_delta), 2)
+            _prior_surplus = float(entities.get("revaluation_surplus_balance") or 0.0)
+            _oci_used = round(min(_down, max(0.0, _prior_surplus)), 2)
+            _pnl_loss = round(_down - _oci_used, 2)
+            if _oci_used > 0:
+                lines.append(VoucherLinePreview(
+                    account_name="3300 - Revaluation Surplus (OCI)",
+                    account_code="3300",
+                    debit=_oci_used,
+                    credit=0.0,
+                    description=f"OCI surplus reversal: {item_desc}",
+                ))
+            if _pnl_loss > 0:
+                lines.append(VoucherLinePreview(
+                    account_name="6820 - Impairment Loss on Assets (P&L)",
+                    account_code="6820",
+                    debit=_pnl_loss,
+                    credit=0.0,
+                    description=f"Downward revaluation deficit: {item_desc}",
+                ))
+            lines.append(VoucherLinePreview(
+                account_name="1500 - Property, Plant & Equipment",
+                account_code="1500",
+                debit=0.0,
+                credit=_down,
+                description=f"IAS 16 downward revaluation: {item_desc}",
             ))
         return lines
 
@@ -553,6 +624,7 @@ def _generate_voucher_preview(
         )
 
         if isinstance(raw_splits, list) and len(raw_splits) > 1:
+            _parsed_splits = []
             for item in raw_splits:
                 if isinstance(item, dict):
                     i_desc = format_item_with_quantity(
@@ -568,13 +640,30 @@ def _generate_voucher_preview(
                             code, name = "6151", "Rent Expense"
                         elif any(k in low_i for k in ("utilit", "electric", "power", "water", "gas", "internet", "broadband", "wifi", "telecom")):
                             code, name = "6140", "Utilities"
+                        elif any(k in low_i for k in ("repair", "paint", "clean", "maintenance", "overhaul", "plumb")):
+                            code, name = "6170", "Repairs & Maintenance"
                         elif any(k in low_i for k in ("laptop", "computer")):
                             code, name = "1500", "Computer Equipment"
                         else:
                             code, name = "6130", "Office Supplies"
+                    _parsed_splits.append((i_desc, i_amt, code, name))
+
+            if _parsed_splits and sum(a for _, a, _, _ in _parsed_splits) <= 0 and total_amount > 0:
+                combined_desc = " + ".join(d for d, _, _, _ in _parsed_splits)
+                first_code, first_name = _parsed_splits[0][2], _parsed_splits[0][3]
+                lines.append(VoucherLinePreview(
+                    account_name=f"{first_code} - {first_name}",
+                    account_code=first_code,
+                    debit=total_amount,
+                    credit=0.0,
+                    description=f"{combined_desc}: Rs. {total_amount:,.2f}",
+                ))
+            else:
+                for i_desc, i_amt, code, name in _parsed_splits:
                     account_title = f"{code} - {name}"
                     lines.append(VoucherLinePreview(
                         account_name=account_title,
+                        account_code=code,
                         debit=i_amt,
                         credit=0.0,
                         description=f"{i_desc}: Rs. {i_amt:,.2f}",
@@ -590,9 +679,13 @@ def _generate_voucher_preview(
     # 1. FIXED ASSET ACQUISITION
     if nature_up == "FIXED_ASSET" or "Asset" in document_type:
         asset_account = "1500 - Office Equipment / Fixed Assets"
+        import re as _re
         for itm in line_items:
             low = itm.description.lower()
-            if any(w in low for w in ("laptop", "computer", "pc", "server", "macbook", "it ")):
+            if any(w in low for w in ("mango", "orchard", "bearer plant", "plantation", "vine", "citrus", "olive", "palm", "fruit tree")) or _re.search(r"\btrees?\b", low):
+                asset_account = "1580 - Bearer Plants (IAS 16)"
+                break
+            elif any(w in low for w in ("laptop", "computer", "pc", "server", "macbook")) or _re.search(r"\bit\b", low):
                 asset_account = "1510 - Computer & IT Equipment"
                 break
             elif any(w in low for w in ("chair", "table", "desk", "furniture", "sofa")):
@@ -632,6 +725,8 @@ def _generate_voucher_preview(
             exp_account = "5400 - Travelling & Conveyance"
         elif any(w in low for w in ("legal", "audit", "consultant", "advisory")):
             exp_account = "5500 - Professional & Legal Fees"
+        elif any(w in low for w in ("repair", "paint", "clean", "maintenance", "overhaul", "plumb")):
+            exp_account = "5600 - Repairs & Maintenance"
 
         lines.append(VoucherLinePreview(
             account_name=exp_account,
@@ -970,6 +1065,10 @@ def build_living_draft(
     _is_non_cash_remeasure = any(
         k in document_type.lower() for k in ("impairment voucher", "revaluation voucher")
     )
+    if _is_non_cash_remeasure and voucher_preview:
+        _vp_total = round(sum(float(v.debit or 0.0) for v in voucher_preview), 2)
+        if _vp_total > 0:
+            total_amount = _vp_total
 
     depreciation_schedule = (
         None
@@ -1048,7 +1147,7 @@ def build_living_draft(
     if _is_non_posting_order:
         reasoning_steps.append(ReasoningStep(
             title="Procurement / Order Workflow (Non-Posting)",
-            description="Preparing draft commercial order/quotation — no General Ledger journal or Fixed Asset depreciation is recorded at this stage.",
+            description="Preparing draft commercial order/quotation - no General Ledger journal or Fixed Asset depreciation is recorded at this stage.",
             status="completed" if not cleaned_missing else "analyzing",
         ))
     elif resolved_nature == "FIXED_ASSET" or "Asset" in document_type:
