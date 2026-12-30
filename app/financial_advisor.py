@@ -81,9 +81,9 @@ Include: Gross Profit Margin, Net Profit Margin, Operating Margin, Current Ratio
 (Highlight margin compression, debtor concentration, short cash runway, Section 73/153 tax compliance risks)
 
 ## 💡 Strategic CFO Action Plan
-- **Immediate (0–30 Days)**: Liquidity preservation, collections sprint, immediate compliance sanity check.
-- **Medium-Term (30–60 Days)**: Margin defense, working capital cycle optimization, vendor renegotiation.
-- **Strategic (60–90 Days)**: Capital structure rebalancing, cost containment, sustainable expansion roadmap.
+- **Immediate (0-30 Days)**: Liquidity preservation, collections sprint, immediate compliance sanity check.
+- **Medium-Term (30-60 Days)**: Margin defense, working capital cycle optimization, vendor renegotiation.
+- **Strategic (60-90 Days)**: Capital structure rebalancing, cost containment, sustainable expansion roadmap.
 
 ## 📊 Visual Representation
 Embed a valid Mermaid diagram (flowchart TD or flowchart LR) illustrating the cash bridge, working capital cycle, or margin waterfall.

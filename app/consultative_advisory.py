@@ -247,7 +247,7 @@ def generate_consultative_advisory(
             "Under **Section 153 of the Income Tax Ordinance, 2001** (Division III, Part III, First Schedule):\n\n"
             "* **Supply of Goods**: **5.0%** for corporate vendors, **5.5%** for individuals/AOPs (Non-filers: 10% / 11%).\n"
             "* **IT and IT-Enabled Services**: Reduced statutory rate of **4.0%** for active filers.\n"
-            "* **General Services**: **9.0%** for corporate service providers, **11.0%** (or 14% non-corporate) for individuals.\n"
+            "* **General Services**: **14.0%** standard statutory rate for other/general services (Non-filers: 28%).\n"
             "* **Professional Services**: **15.0%** (legal, audit, engineering, consultancy).\n"
             "* **Annual Exemption Thresholds**: Gross payments under **PKR 75,000/year** for goods, or **PKR 30,000/year** for services are exempt.\n"
             "* **Tenth Schedule Rule**: Rates double (2x) for vendors not listed on the FBR Active Taxpayers List (ATL)."
@@ -276,7 +276,7 @@ def generate_consultative_advisory(
             "2. **Reliable Measurement**: The cost can be measured reliably.\n"
             "3. **No Fixed PKR Threshold**: Capitalization depends on actual economic substance and context, not amount. Routine repairs/maintenance and consumables are **expensed immediately** even if large, while life-extending overhauls/upgrades are capitalized even if small."
         )
-        rec = f"If **{item_desc}** will be used for over 1 year and represents substantial value, capitalize as a Fixed Asset."
+        rec = f"If **{item_desc}** provides future economic benefits for over 1 year (or extends asset life/capacity), capitalize as a Fixed Asset."
         bridge = f"Returning to your draft: How would you like to treat **{item_desc}**?"
         chips = ["Capitalize as Fixed Asset (Recommended)", "Expense Immediately as P&L Expense"]
 
@@ -299,7 +299,7 @@ def generate_consultative_advisory(
             "Standard accounting and FBR Third Schedule depreciation parameters:\n\n"
             "* **Computer & IT Hardware**: **3 Years** (33.3% Straight Line) or 30% Reducing Balance under FBR.\n"
             "* **Office Furniture & Fixtures**: **5 to 10 Years** (10% to 20% Straight Line) or 15% Reducing Balance.\n"
-            "* **Motor Vehicles**: **5 Years** (20% Straight Line) or 15% Reducing Balance.\n"
+            "* **Motor Vehicles**: **5 Years** (20% Straight Line) or 20% Reducing Balance.\n"
             "* **Plant & Heavy Machinery**: **10 Years** (10% Straight Line) or 15% Reducing Balance.\n\n"
             "**Methods**:\n"
             "- **Straight Line**: Equal expense recognized every month across the useful life (Cost − Salvage) ÷ Life.\n"

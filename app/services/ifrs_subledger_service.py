@@ -162,7 +162,7 @@ async def revalue_fixed_asset(
         "revaluation_delta": delta,
         "revaluation_surplus_balance": new_surplus,
         "journal_entry_id": str(jid) if jid else None,
-        "journal_number": entry.get("entry_number"),
+        "journal_number": entry.get("journal_number") or entry.get("entry_number"),
         "created_accounts": coa["created_accounts"],
         "journal_posted": True,
     }
@@ -270,7 +270,7 @@ async def impair_fixed_asset(
         "pnl_loss": pnl_loss,
         "accumulated_impairment": new_accum_imp,
         "journal_entry_id": str(jid) if jid else None,
-        "journal_number": entry.get("entry_number"),
+        "journal_number": entry.get("journal_number") or entry.get("entry_number"),
         "created_accounts": coa["created_accounts"],
         "journal_posted": True,
     }

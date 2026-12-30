@@ -9,14 +9,13 @@ Specification Reference:
 
 Core Invariants:
 1. Economic Substance over Form:
-   - For Service / Software / Digital / Legal / Consulting firms, acquiring office furniture / IT equipment
-     is NEVER classified as INVENTORY (resale goods). It is classified as FIXED_ASSET (PPE, IAS 16) if
-     at or above the capitalization threshold, or OPERATING_EXPENSE (IAS 1) if below threshold and non-bulk.
+   - For Service / Software / Digital / Legal / Consulting firms, acquiring durable office furniture / IT equipment
+     is NEVER classified as INVENTORY (resale goods). It is classified as FIXED_ASSET (PPE, IAS 16) when
+     providing > 12 months of operational utility, or OPERATING_EXPENSE (IAS 1) for consumables / routine upkeep.
    - For Trading / Retail firms, items matching their active product catalog are classified as INVENTORY (IAS 2).
-2. Capitalization Thresholds:
-   - Single item >= PKR 50,000 -> Capitalize to PPE (IAS 16).
-   - Single item < PKR 50,000, but Bulk Acquisition >= PKR 100,000 -> Capitalize as aggregated block (IAS 16.9).
-   - Single item < PKR 50,000 and Non-Bulk (< PKR 100,000) -> Direct expense (IAS 1).
+2. No Fixed PKR Capitalization Threshold:
+   - Capitalization vs expense is governed by IAS 16 economic substance and context (useful life > 12 months,
+     life-extending overhaul/upgrade vs routine repair/maintenance), not an arbitrary PKR cutoff.
    - Consumables (stationery, printer paper, pantry, cleaning) -> Never capitalize -> OPERATING_EXPENSE (IAS 1).
 3. Explicit Purpose:
    - Explicit "for resale" / "to resell" -> INVENTORY (IAS 2).
@@ -613,7 +612,7 @@ def _classify_contextual_nature_deterministic(
         confidence=0.50,  # < 0.65 triggers clarification
         requires_clarification=True,
         clarification_question=(
-            f"What is the intended economic use for '{item_text}' — resale inventory (IAS 2), "
+            f"What is the intended economic use for '{item_text}': resale inventory (IAS 2), "
             "fixed operational asset (IAS 16), or general business operating expense (IAS 1)?"
         ),
         reasoning=(
@@ -763,7 +762,7 @@ async def classify_contextual_nature(
             clarification_question = parsed.get("clarification_question")
             if requires_clarification and not clarification_question:
                 clarification_question = (
-                    f"What is the intended economic use for '{item_text}' — resale inventory (IAS 2) "
+                    f"What is the intended economic use for '{item_text}': resale inventory (IAS 2) "
                     "or operational fixed asset (IAS 16)?"
                 )
 

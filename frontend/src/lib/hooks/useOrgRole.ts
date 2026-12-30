@@ -18,7 +18,7 @@ import { useOrg } from "./useOrg";
 export function useOrgRole() {
   const { roleCode: orgRoleCode, loading } = useOrg();
   const roleCode = orgRoleCode || null;
-  const isAdmin = roleCode === "OWNER" || roleCode === "ADMIN";
+  const isAdmin = roleCode === "OWNER" || roleCode === "ADMIN" || roleCode === "SUPERADMIN";
 
   return { roleCode, isAdmin, loading };
 }

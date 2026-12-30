@@ -823,15 +823,15 @@ _CAPITALIZATION_MARKER = "ordinary expense or capitalized"
 CAPITALIZATION_DECISION_QUESTION = (
     "This amount could be treated as an ORDINARY EXPENSE or CAPITALIZED "
     "to a fixed asset. Which applies? Reply A or B: "
-    "(A) Ordinary expense — consumed this period; "
-    "(B) Capitalize — create or update a fixed asset record."
+    "(A) Ordinary expense (consumed this period); "
+    "(B) Capitalize (create or update a fixed asset record)."
 )
 
 CAPITALIZATION_DECISION_QUESTION_SOFTWARE = (
     "This software cost could be treated as an ORDINARY EXPENSE or "
     "CAPITALIZED. Which applies? Reply A, B or C: "
-    "(A) Subscription expense — consumed this period; "
-    "(B) Intangible asset — identifiable software, capitalized; "
+    "(A) Subscription expense (consumed this period); "
+    "(B) Intangible asset (identifiable software, capitalized); "
     "(C) Capitalize to a fixed asset record."
 )
 
@@ -853,8 +853,8 @@ def capitalization_question_for(purpose_value: str) -> str:
             "You chose 'Software subscription' for this expense. This "
             "cost could be treated as an ORDINARY EXPENSE or CAPITALIZED. "
             "Which applies? Reply A, B or C: "
-            "(A) Subscription expense — consumed this period; "
-            "(B) Intangible asset — identifiable software, capitalized; "
+            "(A) Subscription expense (consumed this period); "
+            "(B) Intangible asset (identifiable software, capitalized); "
             "(C) Capitalize to a fixed asset record."
         )
     label = purpose_label(value)
@@ -863,15 +863,15 @@ def capitalization_question_for(purpose_value: str) -> str:
             "You described a durable item. This amount could be treated "
             "as an ORDINARY EXPENSE or CAPITALIZED to a fixed asset. "
             "Which applies? Reply A or B: "
-            "(A) Ordinary expense — consumed this period; "
-            "(B) Capitalize — create or update a fixed asset record."
+            "(A) Ordinary expense (consumed this period); "
+            "(B) Capitalize (create or update a fixed asset record)."
         )
     return (
         f"You chose '{label}' for this expense. This amount could be "
         "treated as an ORDINARY EXPENSE or CAPITALIZED to a fixed asset. "
         "Which applies? Reply A or B: "
-        "(A) Ordinary expense — consumed this period; "
-        "(B) Capitalize — create or update a fixed asset record."
+        "(A) Ordinary expense (consumed this period); "
+        "(B) Capitalize (create or update a fixed asset record)."
     )
 
 
@@ -924,14 +924,14 @@ _SETTLEMENT_MARKER = "paid, or is it outstanding"
 # to purchases/sales, not the expense path.
 _EXPENSE_SETTLEMENT_MARKER = "expense debit, cash credit"
 SETTLEMENT_POSITION_QUESTION = (
-    "How should this be recorded — paid now, payable, or settling an "
+    "How should this be recorded: paid now, payable, or settling an "
     "expense already recorded as payable? Reply a, b, c, d or e: "
-    "(a) Paid now — expense debit, cash credit; "
-    "(b) Paid now — expense debit, bank credit; "
-    "(c) Payable — expense debit, trade payables credit (pay later); "
-    "(d) Settling an earlier payable — trade payables debit, cash/bank "
-    "credit (no new expense); "
-    "(e) Prepaid — paid ahead of consumption (prepayment asset)."
+    "(a) Paid now (expense debit, cash credit); "
+    "(b) Paid now (expense debit, bank credit); "
+    "(c) Payable (expense debit, trade payables credit, pay later); "
+    "(d) Settling an earlier payable (trade payables debit, cash/bank "
+    "credit, no new expense); "
+    "(e) Prepaid (paid ahead of consumption, prepayment asset)."
 )
 
 # The expense path's date question asks about the UNDERLYING EVENT (the

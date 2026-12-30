@@ -566,7 +566,7 @@ async def _resolve_cash_account(
     matches = [
         a
         for a in accounts or []
-        if not a.get("is_group")
+        if not a.get("is_control_account")
         and str(a.get("id") or "") not in all_parent_ids
         and any(
             k in str(a.get("name") or "").lower()

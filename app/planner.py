@@ -2895,9 +2895,7 @@ def plan(
 
     # 
 
-    # the org-set capitalization threshold governs when the R3.2
-
-    # question fires (small amounts auto-expense), and a learned
+    # Context-based IAS 16 policy: no fixed PKR threshold; a learned
 
     # capitalization decision for THIS purpose (preference key
 
@@ -2907,7 +2905,7 @@ def plan(
 
         "capitalization_threshold",
 
-        capitalization_threshold_from_prefs(prefs),
+        0.0,
 
     )
 
@@ -4287,13 +4285,11 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
 
     #      tree for record_expense — the purpose answer DERIVES the nature.
 
-    #   2. CAPITALIZE-OR-EXPENSE — only when the purpose is ambiguous
+    #   2. CAPITALIZE-OR-EXPENSE — whenever the purpose is ambiguous
 
-    #      (repairs / software / durable free text) AND the amount is at
+    #      (repairs / overhauls / software / durable free text),
 
-    #      or above the org's capitalization threshold (small amounts
-
-    #      auto-expense; never asked below it).
+    #      regardless of PKR amount (context-based IAS 16 judgment).
 
     #   3. SETTLEMENT — paid now (cash/bank) vs outstanding vs prepaid;
 
