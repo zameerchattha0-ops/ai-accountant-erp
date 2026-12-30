@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, Printer, Check, Download, FileCode2, Send } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { submitInvoiceToFbr } from "@/lib/api/client";
+import { getEinvoicingStatus, submitInvoiceToFbr } from "@/lib/api/client";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { formatCurrency } from "@/lib/utils/currency";
 import { cn } from "@/lib/utils/cn";
@@ -96,9 +96,38 @@ export default function InvoiceDetailPage() {
       .from("invoices")
       .update(patch)
       .eq("id", data.invoice.id);
+    if (updError) {
+      setUpdating(false);
+      setError(updError.message);
+      return;
+    }
+
+    if (status === "ISSUED") {
+      try {
+        const { connection } = await getEinvoicingStatus();
+        if (connection.status === "LINKED" && connection.auto_submit) {
+          const res = await submitInvoiceToFbr(data.invoice.id);
+          if (res.ok || res.already_submitted) {
+            setFbrMsg({
+              ok: true,
+              text: res.fbr_invoice_number
+                ? `Auto-submitted & verified by FBR. Invoice No: ${res.fbr_invoice_number}`
+                : "Auto-submitted to FBR successfully.",
+            });
+          } else {
+            setFbrMsg({
+              ok: false,
+              text: res.error || "Issued invoice, but FBR auto-submission failed.",
+            });
+          }
+        }
+      } catch {
+        // Non-blocking: invoice was still issued cleanly.
+      }
+    }
+
     setUpdating(false);
-    if (updError) setError(updError.message);
-    else load();
+    await load();
   };
 
   const handleSubmitFbr = async () => {

@@ -74,6 +74,10 @@ interface ItemForm {
   opening_stock: string;
   unit_price: string;
   cost_price: string;
+  hs_code: string;
+  fbr_uom: string;
+  default_sale_type: string;
+  sro_schedule_no: string;
   // service
   billing_unit: string;
   standard_rate: string;
@@ -88,6 +92,10 @@ const EMPTY_FORM: ItemForm = {
   opening_stock: "",
   unit_price: "",
   cost_price: "",
+  hs_code: "",
+  fbr_uom: "",
+  default_sale_type: "",
+  sro_schedule_no: "",
   billing_unit: "HOUR",
   standard_rate: "",
   cost_rate: "",
@@ -297,6 +305,10 @@ export default function CataloguePage() {
         item.cost_price !== null && item.cost_price !== undefined
           ? String(item.cost_price)
           : "",
+      hs_code: item.hs_code || "",
+      fbr_uom: item.fbr_uom || "",
+      default_sale_type: item.default_sale_type || "",
+      sro_schedule_no: item.sro_schedule_no || "",
       billing_unit: item.billing_unit || "HOUR",
       standard_rate:
         item.standard_rate !== null && item.standard_rate !== undefined
@@ -334,6 +346,10 @@ export default function CataloguePage() {
           form.unit_price.trim() === "" ? null : Number(form.unit_price);
         payload.cost_price =
           form.cost_price.trim() === "" ? null : Number(form.cost_price);
+        payload.hs_code = form.hs_code.trim() || null;
+        payload.fbr_uom = form.fbr_uom.trim() || null;
+        payload.default_sale_type = form.default_sale_type.trim() || null;
+        payload.sro_schedule_no = form.sro_schedule_no.trim() || null;
       } else {
         payload.billing_unit = form.billing_unit;
         payload.standard_rate =
@@ -1110,6 +1126,58 @@ export default function CataloguePage() {
                   Track perpetual stock levels & valuation for this product
                 </span>
               </label>
+
+              <div className="pt-2 border-t border-border-subtle space-y-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                  FBR Digital Invoicing Defaults (Optional)
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-text-secondary mb-1">
+                      HS / PCT Code
+                    </label>
+                    <input
+                      className={inputCls}
+                      placeholder="e.g. 0101.2100"
+                      value={form.hs_code}
+                      onChange={(e) => setForm({ ...form, hs_code: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-text-secondary mb-1">
+                      FBR UOM
+                    </label>
+                    <input
+                      className={inputCls}
+                      placeholder="e.g. Numbers, pieces, units"
+                      value={form.fbr_uom}
+                      onChange={(e) => setForm({ ...form, fbr_uom: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-text-secondary mb-1">
+                      Default Sale Type
+                    </label>
+                    <input
+                      className={inputCls}
+                      placeholder="Goods at standard rate (default)"
+                      value={form.default_sale_type}
+                      onChange={(e) => setForm({ ...form, default_sale_type: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-text-secondary mb-1">
+                      SRO Schedule No
+                    </label>
+                    <input
+                      className={inputCls}
+                      placeholder="Optional"
+                      value={form.sro_schedule_no}
+                      onChange={(e) => setForm({ ...form, sro_schedule_no: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
             </>
           ) : (
             <div className="grid grid-cols-3 gap-3">

@@ -381,6 +381,8 @@ export function buildInvoicePrintDoc(
     },
     notes: (inv.notes as string) ?? null,
     terms: (inv.terms as string) ?? null,
+    fbrInvoiceNumber: (inv.fbr_invoice_number as string) ?? null,
+    qrPayload: (inv.fbr_qr_payload as string) ?? (inv.fbr_invoice_number as string) ?? null,
     signatures: ["Prepared By", "Authorized Signatory", "Customer Acknowledgement"],
   };
 }

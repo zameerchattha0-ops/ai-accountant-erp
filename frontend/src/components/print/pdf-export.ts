@@ -1,3 +1,4 @@
+import QRCode from "qrcode";
 import type { PrintDoc } from "./types";
 import { generateLatexSource } from "./latex";
 
@@ -356,6 +357,39 @@ export function generateDocPdfBytes(doc: PrintDoc): Uint8Array {
     c.rule(sx + 8, sigY, sx + colW - 14, 0.6, [0.45, 0.52, 0.6]);
     c.text(sx + 8, sigY - 12, label, 8.5, "F2", [0.27, 0.33, 0.43]);
   });
+
+  // Vector FBR Digital Invoicing QR Block (when FBR verified)
+  const qrText = (doc.qrPayload || doc.fbrInvoiceNumber || "").trim();
+  if (qrText) {
+    try {
+      const qr = QRCode.create(qrText, { errorCorrectionLevel: "M" });
+      const size = qr.modules.size;
+      const qrBox = 64;
+      const cell = qrBox / size;
+      const qx = PAGE_W - MARGIN_R - qrBox;
+      const qy = sigY + qrBox + 22;
+      c.text(qx - 140, qy - 12, "FBR DIGITAL INVOICING", 8, "F2", [0.12, 0.16, 0.23]);
+      if (doc.fbrInvoiceNumber) {
+        c.text(qx - 140, qy - 24, `FBR No: ${doc.fbrInvoiceNumber}`, 8, "F4", [0.27, 0.33, 0.43]);
+      }
+      c.text(qx - 140, qy - 36, "Scan QR to verify", 7.5, "F1", [0.42, 0.48, 0.56]);
+      for (let r = 0; r < size; r += 1) {
+        for (let col = 0; col < size; col += 1) {
+          if (qr.modules.get(r, col)) {
+            c.rectFill(
+              qx + col * cell,
+              qy - (r + 1) * cell,
+              cell,
+              cell,
+              [0.06, 0.09, 0.16]
+            );
+          }
+        }
+      }
+    } catch {
+      // Non-fatal if QR encoding fails for malformed payload
+    }
+  }
 
   return c.buildBytes(`${doc.orgName} * ${doc.title} ${doc.docNumber}`);
 }

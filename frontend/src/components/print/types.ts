@@ -60,6 +60,8 @@ export interface PrintDoc {
   notesTitle?: string;
   terms?: string | null;
   termsTitle?: string;
+  fbrInvoiceNumber?: string | null;
+  qrPayload?: string | null;
   signatures?: string[];
   footer?: ReactNode;
 }

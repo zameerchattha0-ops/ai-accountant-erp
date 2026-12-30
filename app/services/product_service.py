@@ -82,6 +82,10 @@ async def create(
         revenue_account_id=revenue_account_id,
         tax_rate_id=tax_rate_id,
         category_id=category_id,
+        hs_code=extra.get("hs_code"),
+        fbr_uom=extra.get("fbr_uom"),
+        default_sale_type=extra.get("default_sale_type"),
+        sro_schedule_no=extra.get("sro_schedule_no"),
     )
 
 
@@ -95,11 +99,13 @@ async def create(
 PRODUCT_FIELDS = (
     "id", "product_code", "name", "description", "unit", "is_stock_tracked",
     "unit_price", "cost_price", "revenue_account_id", "category_id",
-    "tax_rate_id", "is_active", "created_at", "updated_at",
+    "tax_rate_id", "hs_code", "fbr_uom", "default_sale_type", "sro_schedule_no",
+    "is_active", "created_at", "updated_at",
 )
 EDITABLE = (
     "name", "description", "unit", "is_stock_tracked", "unit_price",
     "cost_price", "revenue_account_id", "category_id", "tax_rate_id",
+    "hs_code", "fbr_uom", "default_sale_type", "sro_schedule_no",
 )
 
 

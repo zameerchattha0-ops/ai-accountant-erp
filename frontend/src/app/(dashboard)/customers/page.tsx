@@ -26,6 +26,7 @@ interface CustomerForm {
   tax_number: string;
   strn: string;
   sales_tax_status: string;
+  province: string;
   payment_terms_days: string;
   credit_limit: string;
   notes: string;
@@ -33,7 +34,7 @@ interface CustomerForm {
 
 const EMPTY_FORM: CustomerForm = {
   name: "", email: "", phone: "", tax_number: "", strn: "",
-  sales_tax_status: "UNREGISTERED",
+  sales_tax_status: "UNREGISTERED", province: "",
   payment_terms_days: "30", credit_limit: "", notes: "",
 };
 
@@ -59,7 +60,7 @@ export default function CustomersPage() {
       let query = supabase
         .from("customers")
         .select(
-          "id, customer_code, name, email, phone, tax_number, strn, sales_tax_status, payment_terms_days, credit_limit, currency_code, notes, is_active",
+          "id, customer_code, name, email, phone, tax_number, strn, sales_tax_status, province, payment_terms_days, credit_limit, currency_code, notes, is_active",
           { count: "exact" }
         )
         .eq("organization_id", org.organization_id)
@@ -91,6 +92,7 @@ export default function CustomersPage() {
       tax_number: form.tax_number.trim() || null,
       strn: form.strn.trim() || null,
       sales_tax_status: form.sales_tax_status || "UNREGISTERED",
+      province: form.province.trim() || null,
       payment_terms_days: form.payment_terms_days ? Number(form.payment_terms_days) : null,
       credit_limit: form.credit_limit ? Number(form.credit_limit) : null,
       currency_code: org.base_currency_code,
@@ -118,6 +120,7 @@ export default function CustomersPage() {
   const FIELD_LABELS: Record<string, string> = {
     name: "Name", email: "Email", phone: "Phone", tax_number: "NTN / Tax Number",
     strn: "Sales Tax Reg No (STRN)", sales_tax_status: "Sales Tax Status",
+    province: "Province (FBR)",
     payment_terms_days: "Terms (days)", credit_limit: "Credit limit", notes: "Notes",
   };
   const fmtVal = (v: string) => (v === "" ? "(empty)" : v);
@@ -129,6 +132,7 @@ export default function CustomersPage() {
       tax_number: c.tax_number ?? "",
       strn: c.strn ?? "",
       sales_tax_status: c.sales_tax_status ?? "UNREGISTERED",
+      province: c.province ?? "",
       payment_terms_days: c.payment_terms_days != null ? String(c.payment_terms_days) : "",
       credit_limit: c.credit_limit != null ? String(c.credit_limit) : "",
       notes: c.notes ?? "",
@@ -147,6 +151,7 @@ export default function CustomersPage() {
       tax_number: editForm.tax_number.trim(),
       strn: editForm.strn.trim(),
       sales_tax_status: editForm.sales_tax_status,
+      province: editForm.province.trim(),
       payment_terms_days: editForm.payment_terms_days.trim(),
       credit_limit: editForm.credit_limit.trim(),
       notes: editForm.notes.trim(),
@@ -158,6 +163,7 @@ export default function CustomersPage() {
       tax_number: editing.tax_number ?? "",
       strn: editing.strn ?? "",
       sales_tax_status: editing.sales_tax_status ?? "UNREGISTERED",
+      province: editing.province ?? "",
       payment_terms_days: editing.payment_terms_days != null ? String(editing.payment_terms_days) : "",
       credit_limit: editing.credit_limit != null ? String(editing.credit_limit) : "",
       notes: editing.notes ?? "",
@@ -350,6 +356,20 @@ export default function CustomersPage() {
                   <option value="UNREGISTERED">Unregistered</option>
                 </select>
               </div>
+              <div>
+                <label className="text-xs font-medium text-text-secondary">Province (FBR)</label>
+                <select className={`${inputCls} mt-1 text-xs`} value={form.province}
+                  onChange={(e) => setForm({ ...form, province: e.target.value })}>
+                  <option value="">Default (Org Province)</option>
+                  <option value="Punjab">Punjab</option>
+                  <option value="Sindh">Sindh</option>
+                  <option value="Khyber Pakhtunkhwa">Khyber Pakhtunkhwa</option>
+                  <option value="Balochistan">Balochistan</option>
+                  <option value="Islamabad Capital Territory">Islamabad Capital Territory</option>
+                  <option value="Gilgit-Baltistan">Gilgit-Baltistan</option>
+                  <option value="Azad Jammu and Kashmir">Azad Jammu and Kashmir</option>
+                </select>
+              </div>
             </div>
           </div>
           <div>
@@ -433,6 +453,20 @@ export default function CustomersPage() {
                     <option value="REGISTERED_ACTIVE">Active ATL (Active Taxpayer)</option>
                     <option value="REGISTERED_INACTIVE">Registered Inactive / Suspended</option>
                     <option value="UNREGISTERED">Unregistered</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-text-secondary">Province (FBR)</label>
+                  <select className={`${inputCls} mt-1 text-xs`} value={editForm.province}
+                    onChange={(e) => setEditForm({ ...editForm, province: e.target.value })}>
+                    <option value="">Default (Org Province)</option>
+                    <option value="Punjab">Punjab</option>
+                    <option value="Sindh">Sindh</option>
+                    <option value="Khyber Pakhtunkhwa">Khyber Pakhtunkhwa</option>
+                    <option value="Balochistan">Balochistan</option>
+                    <option value="Islamabad Capital Territory">Islamabad Capital Territory</option>
+                    <option value="Gilgit-Baltistan">Gilgit-Baltistan</option>
+                    <option value="Azad Jammu and Kashmir">Azad Jammu and Kashmir</option>
                   </select>
                 </div>
               </div>

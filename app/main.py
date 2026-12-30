@@ -1634,6 +1634,10 @@ async def create_product(
             unit_price=payload.get("unit_price") or 0,
             cost_price=payload.get("cost_price"),
             revenue_account_id=payload.get("revenue_account_id"),
+            hs_code=payload.get("hs_code"),
+            fbr_uom=payload.get("fbr_uom"),
+            default_sale_type=payload.get("default_sale_type"),
+            sro_schedule_no=payload.get("sro_schedule_no"),
         )
     except ValueError as exc:
         raise _catalogue_error("products", exc)

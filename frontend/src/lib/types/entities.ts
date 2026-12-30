@@ -12,6 +12,7 @@ export interface Customer {
   tax_number: string | null;
   strn?: string | null;
   sales_tax_status?: "REGISTERED_ACTIVE" | "REGISTERED_INACTIVE" | "UNREGISTERED" | string | null;
+  province?: string | null;
   email: string | null;
   phone: string | null;
   website: string | null;
@@ -34,6 +35,7 @@ export interface Supplier {
   tax_number: string | null;
   strn?: string | null;
   sales_tax_status?: "REGISTERED_ACTIVE" | "REGISTERED_INACTIVE" | "UNREGISTERED" | string | null;
+  province?: string | null;
   email: string | null;
   phone: string | null;
   website: string | null;

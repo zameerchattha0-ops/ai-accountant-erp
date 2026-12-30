@@ -99,6 +99,10 @@ async def create_product(
     revenue_account_id: Optional[uuid.UUID] = None,
     tax_rate_id: Optional[uuid.UUID] = None,
     category_id: Optional[uuid.UUID] = None,
+    hs_code: Optional[str] = None,
+    fbr_uom: Optional[str] = None,
+    default_sale_type: Optional[str] = None,
+    sro_schedule_no: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create a catalog product. ``product_code`` is generated when absent."""
     data: Dict[str, Any] = {
@@ -116,6 +120,10 @@ async def create_product(
         "cost_price": cost_price,
         "revenue_account_id": str(revenue_account_id) if revenue_account_id else None,
         "tax_rate_id": str(tax_rate_id) if tax_rate_id else None,
+        "hs_code": str(hs_code).strip() if hs_code else None,
+        "fbr_uom": str(fbr_uom).strip() if fbr_uom else None,
+        "default_sale_type": str(default_sale_type).strip() if default_sale_type else None,
+        "sro_schedule_no": str(sro_schedule_no).strip() if sro_schedule_no else None,
         "is_active": True,
     }
     return await insert_one("products", data=data)

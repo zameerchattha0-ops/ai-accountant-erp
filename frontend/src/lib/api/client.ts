@@ -237,6 +237,10 @@ export interface CatalogueItem {
   is_stock_tracked?: boolean;
   unit_price?: number | null;
   cost_price?: number | null;
+  hs_code?: string | null;
+  fbr_uom?: string | null;
+  default_sale_type?: string | null;
+  sro_schedule_no?: string | null;
   /** Live units on hand from the perpetual stock ledger (products only).
    *  null = not stock-tracked (no units concept); a tracked item with no
    *  movements yet is 0. Derived at read time, never cached. */
