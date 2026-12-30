@@ -2804,6 +2804,103 @@ async def submit_invoice_fbr_endpoint(
 
 
 # ---------------------------------------------------------------------------
+# AI-Assisted CSV / Excel ERP Import (Local-First Batched Pipeline)
+# ---------------------------------------------------------------------------
+@app.post("/api/imports/analyze-headers")
+async def analyze_import_headers_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import import_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        return await import_service.analyze_headers(
+            entity_type=str(payload.get("entity_type") or ""),
+            headers=list(payload.get("headers") or []),
+            sample_rows=list(payload.get("sample_rows") or []),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/imports/jobs", status_code=201)
+async def create_import_job_endpoint(
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import import_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        job = await import_service.create_import_job(
+            auth.organization_id,
+            entity_type=str(payload.get("entity_type") or ""),
+            filename=str(payload.get("filename") or "upload.csv"),
+            file_sha256=str(payload.get("file_sha256") or ""),
+            column_mapping=dict(payload.get("column_mapping") or {}),
+            total_rows=int(payload.get("total_rows") or 0),
+            source_system=payload.get("source_system"),
+            user_id=auth.user_id,
+            allow_duplicate=bool(payload.get("allow_duplicate", False)),
+        )
+        return {"job": job}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/imports/jobs/{job_id}/batches/validate")
+async def validate_import_batch_endpoint(
+    job_id: uuid.UUID,
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import import_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        return await import_service.validate_batch(
+            auth.organization_id,
+            job_id=job_id,
+            rows=list(payload.get("rows") or []),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/imports/jobs/{job_id}/batches/commit")
+async def commit_import_batch_endpoint(
+    job_id: uuid.UUID,
+    payload: Dict[str, Any] = Body(default={}),
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import import_service
+
+    _require_einvoicing_admin(auth)
+    try:
+        return await import_service.commit_batch(
+            auth.organization_id,
+            job_id=job_id,
+            row_indices=payload.get("row_indices"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/imports/jobs/{job_id}")
+async def get_import_job_endpoint(
+    job_id: uuid.UUID,
+    auth: AuthContext = Depends(get_current_user),
+):
+    from app.services import import_service
+
+    try:
+        return await import_service.get_import_job(auth.organization_id, job_id=job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":

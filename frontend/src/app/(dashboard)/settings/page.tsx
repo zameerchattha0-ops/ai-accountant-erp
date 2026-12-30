@@ -5,6 +5,7 @@ import { Check, Upload, X } from "lucide-react";
 import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
 import { useOrg, type OrgContext } from "@/lib/hooks/useOrg";
+import Link from "next/link";
 import PageHeader from "@/components/shared/PageHeader";
 import FbrEinvoicingCard from "@/components/settings/FbrEinvoicingCard";
 import StatusBadge from "@/components/shared/StatusBadge";
@@ -956,6 +957,24 @@ export default function SettingsPage() {
 
       {/* ---- FBR E-Invoicing One-Time Onboarding ---- */}
       <FbrEinvoicingCard org={org} canManage={canManage} />
+
+      {/* ---- AI-Assisted CSV / Excel ERP Import ---- */}
+      <SectionCard
+        title="ERP Data Import (CSV / Excel)"
+        description="Migrate Chart of Accounts, Customers, Suppliers, Products, and Opening Balances from Tally, QuickBooks, Xero, or Excel using local-first batching."
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-text-secondary">
+            Files are staged locally in IndexedDB, column-mapped once with AI, dry-run validated, and committed one transaction at a time.
+          </p>
+          <Link
+            href="/settings/import"
+            className="inline-flex items-center gap-1.5 px-4 py-2 btn-3d btn-shine rounded-xl bg-ai-500 hover:bg-ai-600 text-white text-sm font-medium transition-colors"
+          >
+            Open Import Wizard
+          </Link>
+        </div>
+      </SectionCard>
     </div>
   );
 }

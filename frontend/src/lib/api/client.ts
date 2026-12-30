@@ -1208,3 +1208,109 @@ export async function submitInvoiceToFbr(invoiceId: string): Promise<{
   });
 }
 
+/* ---- AI-Assisted CSV / Excel ERP Import (Local-First Batched) ---- */
+
+export type ImportEntityType =
+  | "CHART_OF_ACCOUNTS"
+  | "CUSTOMERS"
+  | "SUPPLIERS"
+  | "PRODUCTS"
+  | "OPENING_BALANCES";
+
+export interface ImportHeaderAnalysis {
+  entity_type: ImportEntityType;
+  headers: string[];
+  allowed_fields: string[];
+  required_fields: string[];
+  proposed_mapping: Record<string, string>;
+  missing_required_fields: string[];
+  mapping_source: "deterministic" | "ai_assisted";
+}
+
+export interface ImportJobRecord {
+  id: string;
+  entity_type: ImportEntityType;
+  filename: string;
+  status: string;
+  total_rows: number;
+  validated_rows: number;
+  imported_rows: number;
+  failed_rows: number;
+  trial_balance_diff: number | null;
+}
+
+export async function analyzeImportHeaders(payload: {
+  entity_type: ImportEntityType;
+  headers: string[];
+  sample_rows: Record<string, unknown>[];
+}): Promise<ImportHeaderAnalysis> {
+  return fetchApi<ImportHeaderAnalysis>("/api/imports/analyze-headers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createImportJob(payload: {
+  entity_type: ImportEntityType;
+  filename: string;
+  file_sha256: string;
+  column_mapping: Record<string, string>;
+  total_rows: number;
+  source_system?: string;
+  allow_duplicate?: boolean;
+}): Promise<{ job: ImportJobRecord }> {
+  return fetchApi<{ job: ImportJobRecord }>("/api/imports/jobs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function validateImportBatch(
+  jobId: string,
+  rows: { row_index: number; raw: Record<string, unknown> }[]
+): Promise<{
+  job_id: string;
+  batch_valid: number;
+  batch_invalid: number;
+  total_valid: number;
+  total_invalid: number;
+  trial_balance_diff: number | null;
+  results: { row_index: number; status: string; error?: string | null }[];
+}> {
+  return fetchApi(`/api/imports/jobs/${encodeURIComponent(jobId)}/batches/validate`, {
+    method: "POST",
+    body: JSON.stringify({ rows }),
+  });
+}
+
+export async function commitImportBatch(
+  jobId: string,
+  rowIndices?: number[]
+): Promise<{
+  job_id: string;
+  status: string;
+  committed: number;
+  failed: number;
+  imported_rows: number;
+  failed_rows: number;
+  results: { row_index: number; status: string; record_id?: string; error?: string }[];
+}> {
+  return fetchApi(`/api/imports/jobs/${encodeURIComponent(jobId)}/batches/commit`, {
+    method: "POST",
+    body: JSON.stringify(rowIndices ? { row_indices: rowIndices } : {}),
+  });
+}
+
+export async function getImportJob(jobId: string): Promise<{
+  job: ImportJobRecord;
+  failed_sample: {
+    row_index: number;
+    status: string;
+    error_code?: string | null;
+    error_message?: string | null;
+    payload?: Record<string, unknown>;
+  }[];
+}> {
+  return fetchApi(`/api/imports/jobs/${encodeURIComponent(jobId)}`);
+}
+
