@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, Printer, Check, Download, FileCode2 } from "lucide-react";
+import { ArrowLeft, Printer, Check, Download, FileCode2, Send } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { submitInvoiceToFbr } from "@/lib/api/client";
 import { useOrg } from "@/lib/hooks/useOrg";
 import { formatCurrency } from "@/lib/utils/currency";
 import { cn } from "@/lib/utils/cn";
@@ -12,6 +13,7 @@ import StatusBadge from "@/components/shared/StatusBadge";
 import { ErrorState, TableSkeleton } from "@/components/shared/States";
 import { buildInvoicePrintDoc } from "@/components/print/build";
 import { downloadDocLatex, downloadDocPdf } from "@/components/print/pdf-export";
+import FbrQrBlock, { FbrStatusBadge } from "@/components/invoices/FbrQrBlock";
 import InvoiceTemplateModern from "@/components/invoices/InvoiceTemplateModern";
 import InvoiceTemplateProfessional from "@/components/invoices/InvoiceTemplateProfessional";
 import InvoiceTemplateMinimal from "@/components/invoices/InvoiceTemplateMinimal";
@@ -36,6 +38,8 @@ export default function InvoiceDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [template, setTemplate] = useState<InvoiceTemplateId>("modern");
   const [updating, setUpdating] = useState(false);
+  const [fbrSubmitting, setFbrSubmitting] = useState(false);
+  const [fbrMsg, setFbrMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = useCallback(async () => {
     const supabase = createClient();
@@ -95,6 +99,36 @@ export default function InvoiceDetailPage() {
     setUpdating(false);
     if (updError) setError(updError.message);
     else load();
+  };
+
+  const handleSubmitFbr = async () => {
+    if (!data) return;
+    setFbrSubmitting(true);
+    setFbrMsg(null);
+    try {
+      const res = await submitInvoiceToFbr(data.invoice.id);
+      if (res.ok || res.already_submitted) {
+        setFbrMsg({
+          ok: true,
+          text: res.fbr_invoice_number
+            ? `Verified by FBR. Invoice No: ${res.fbr_invoice_number}`
+            : "Submitted to FBR successfully.",
+        });
+      } else {
+        setFbrMsg({
+          ok: false,
+          text: res.error || "FBR submission failed. Check connection settings and product HS codes.",
+        });
+      }
+      await load();
+    } catch (err) {
+      setFbrMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : "Could not submit invoice to FBR.",
+      });
+    } finally {
+      setFbrSubmitting(false);
+    }
   };
 
   if (error) {
@@ -210,6 +244,22 @@ export default function InvoiceDetailPage() {
           >
             <Printer className="w-4 h-4" /> Print
           </button>
+          {invoice.status !== "DRAFT" && invoice.status !== "VOIDED" && invoice.fbr_status !== "SUBMITTED" && (
+            <button
+              type="button"
+              onClick={() => void handleSubmitFbr()}
+              disabled={fbrSubmitting}
+              className="flex items-center gap-1.5 px-3.5 py-2 btn-3d btn-shine rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium disabled:opacity-50 transition-colors"
+              title="Submit finalized invoice to FBR Digital Invoicing"
+            >
+              <Send className="w-4 h-4" />
+              {fbrSubmitting
+                ? "Submitting..."
+                : invoice.fbr_status === "FAILED"
+                ? "Retry FBR"
+                : "Submit to FBR"}
+            </button>
+          )}
           {invoice.status === "DRAFT" && (
             <>
               <button
@@ -232,8 +282,9 @@ export default function InvoiceDetailPage() {
       </div>
 
       {/* Status strip */}
-      <div className="flex items-center gap-2 print:hidden">
+      <div className="flex flex-wrap items-center gap-2 print:hidden">
         <StatusBadge status={invoice.status} />
+        <FbrStatusBadge status={invoice.fbr_status} />
         <span className="text-xs text-text-muted">
           {invoice.status === "DRAFT"
             ? "Draft - issue to finalize. Journal posting runs through the AI agent for double-entry integrity."
@@ -241,10 +292,31 @@ export default function InvoiceDetailPage() {
         </span>
       </div>
 
+      {fbrMsg && (
+        <div
+          className={cn(
+            "text-xs rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 print:hidden",
+            fbrMsg.ok
+              ? "bg-success-50 text-success-700 border border-success-200"
+              : "bg-error-50 text-error-700 border border-error-200"
+          )}
+        >
+          <span>{fbrMsg.text}</span>
+          {!fbrMsg.ok && fbrMsg.text.toLowerCase().includes("not linked") && (
+            <Link href="/settings" className="font-semibold underline whitespace-nowrap">
+              Open FBR Settings
+            </Link>
+          )}
+        </div>
+      )}
+
       {/* Template render */}
       {template === "modern" && <InvoiceTemplateModern {...templateProps} />}
       {template === "professional" && <InvoiceTemplateProfessional {...templateProps} />}
       {template === "minimal" && <InvoiceTemplateMinimal {...templateProps} />}
+
+      {/* FBR Digital Invoicing QR & Verification Block (screen + print) */}
+      <FbrQrBlock invoice={invoice} />
     </div>
   );
 }

@@ -105,6 +105,11 @@ export interface Invoice {
   sent_at: string | null;
   paid_at: string | null;
   voided_at: string | null;
+  fbr_status?: "NOT_SUBMITTED" | "PENDING" | "SUBMITTED" | "FAILED" | "EXEMPT" | null;
+  fbr_invoice_number?: string | null;
+  fbr_qr_payload?: string | null;
+  fbr_submitted_at?: string | null;
+  fbr_last_error?: string | null;
   created_at: string;
   updated_at: string;
 }

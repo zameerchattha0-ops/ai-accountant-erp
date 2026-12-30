@@ -364,6 +364,9 @@ export function buildInvoicePrintDoc(
       { label: "Invoice Date", value: fmtDate((inv.invoice_date as string) ?? null) },
       { label: "Due Date", value: fmtDate((inv.due_date as string) ?? null) },
       { label: "Currency", value: String(inv.currency_code ?? m.currencyCode ?? "PKR") },
+      ...(inv.fbr_invoice_number
+        ? [{ label: "FBR Invoice No", value: String(inv.fbr_invoice_number) }]
+        : []),
     ],
     items: lines,
     itemsTitle: "Invoiced Items",
