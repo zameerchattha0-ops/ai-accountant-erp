@@ -227,3 +227,57 @@ async def test_pos_segregates_cash_card_and_skips_parent_headers():
         )
         card_lines = m_prep.call_args.kwargs["lines"]
         assert card_lines[0]["account_id"] == "leaf-bank"
+
+
+@pytest.mark.asyncio
+async def test_accounting_prepare_journal_rejects_parent_header_account():
+    from app.services import accounting_service
+
+    org_id = uuid.uuid4()
+    hdr_id = str(uuid.uuid4())
+    leaf_cash_id = str(uuid.uuid4())
+    leaf_rev_id = str(uuid.uuid4())
+
+    coa_rows = [
+        {"id": hdr_id, "code": "1000", "name": "Cash & Cash Equivalents", "parent_account_id": None},
+        {"id": leaf_cash_id, "code": "1020", "name": "Cash", "parent_account_id": hdr_id},
+        {"id": leaf_rev_id, "code": "4120", "name": "Sales Revenue", "parent_account_id": None},
+    ]
+
+    with patch("app.database.fetch_many", new_callable=AsyncMock, return_value=coa_rows):
+        with pytest.raises(ValueError, match="parent/header account.*1020 - Cash"):
+            await accounting_service.prepare_journal(
+                organization_id=org_id,
+                transaction_date="2026-12-31",
+                description="Bad header post",
+                lines=[
+                    {"account_id": hdr_id, "description": "Debit header", "debit": 100.0, "credit": 0.0},
+                    {"account_id": leaf_rev_id, "description": "Credit rev", "debit": 0.0, "credit": 100.0},
+                ],
+            )
+
+
+@pytest.mark.asyncio
+async def test_pos_auto_creates_missing_leaf_output_sales_tax_account():
+    org_id = uuid.uuid4()
+    hdr_tax_id = str(uuid.uuid4())
+    coa_id = str(uuid.uuid4())
+    coa_rows = [
+        {"id": hdr_tax_id, "code": "2100", "name": "Tax Payables", "account_type": "LIABILITY", "is_control_account": False, "parent_account_id": None, "chart_of_accounts_id": coa_id},
+        {"id": "other-liab", "code": "2010", "name": "Accounts Payable", "account_type": "LIABILITY", "is_control_account": False, "parent_account_id": None, "chart_of_accounts_id": coa_id},
+    ]
+
+    with patch("app.services.pos_service.fetch_many", new_callable=AsyncMock, return_value=coa_rows), \
+         patch("app.services.pos_service.insert_one", new_callable=AsyncMock) as m_ins:
+        m_ins.side_effect = lambda table, data: {"id": "created-tax-leaf", **data}
+        acct = await pos_service._pick_gl_account(
+            org_id,
+            preferred_codes=("2110",),
+            account_type="LIABILITY",
+            name_keywords=("output - sales tax", "sales tax payable"),
+            default_create={"code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "normal_balance": "CREDIT", "parent_code": "2100"},
+        )
+        assert acct["id"] == "created-tax-leaf"
+        assert acct["code"] == "2110"
+        assert acct["name"] == "Output - Sales Tax Payable"
+        assert acct["parent_account_id"] == hdr_tax_id

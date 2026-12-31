@@ -51,6 +51,8 @@ async def prepare_journal(
     if total_debit <= 0:
         raise ValueError("Journal amounts must be positive")
 
+    await _guard_no_header_accounts(organization_id, lines)
+
     # Create journal entry
     entry = await j_repo.create_journal_entry(
         organization_id=organization_id,
@@ -81,6 +83,49 @@ async def prepare_journal(
         "total_debit": total_debit,
         "total_credit": total_credit,
     }
+
+
+async def _guard_no_header_accounts(
+    organization_id: uuid.UUID,
+    lines: List[Dict[str, Any]],
+) -> None:
+    """Reject journal lines targeting parent/header accounts (accounts with children)."""
+    from app.database import fetch_many
+
+    try:
+        accts = await fetch_many(
+            "accounts",
+            filters={"organization_id": str(organization_id), "is_active": True},
+            select="id, code, name, parent_account_id",
+            limit=500,
+        )
+    except Exception:
+        return
+    if not isinstance(accts, list) or not accts:
+        return
+
+    by_id: Dict[str, Dict[str, Any]] = {str(a.get("id")): a for a in accts if isinstance(a, dict) and a.get("id")}
+    children_by_parent: Dict[str, List[Dict[str, Any]]] = {}
+    for a in accts:
+        if not isinstance(a, dict):
+            continue
+        pid = a.get("parent_account_id")
+        if pid:
+            children_by_parent.setdefault(str(pid), []).append(a)
+
+    for ln in lines:
+        aid = str(ln.get("account_id") or "")
+        if aid in children_by_parent:
+            hdr = by_id.get(aid) or {}
+            hdr_label = f"{hdr.get('code', '')} - {hdr.get('name', '')}".strip(" -")
+            leaf_hints = ", ".join(
+                f"{c.get('code', '')} - {c.get('name', '')}".strip(" -")
+                for c in children_by_parent[aid][:5]
+            )
+            raise ValueError(
+                f"Account '{hdr_label}' is a parent/header account and cannot be posted to directly. "
+                f"Use a leaf sub-account instead: {leaf_hints}."
+            )
 
 
 async def validate_journal(*, entry_id: uuid.UUID) -> Dict[str, Any]:

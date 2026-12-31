@@ -92,11 +92,12 @@ async def _pick_gl_account(
     preferred_codes: tuple[str, ...],
     account_type: str,
     name_keywords: tuple[str, ...] = (),
+    default_create: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     accts = await fetch_many(
         "accounts",
         filters={"organization_id": str(organization_id), "is_active": True},
-        select="id, code, name, account_type, is_control_account, parent_account_id",
+        select="id, code, name, account_type, is_control_account, parent_account_id, chart_of_accounts_id",
         limit=500,
     )
     parent_ids = {
@@ -121,6 +122,38 @@ async def _pick_gl_account(
         for a in leafs:
             if str(a.get("code") or "").strip() == code:
                 return a
+    if default_create:
+        existing_codes = {str(a.get("code") or "").strip() for a in (accts or [])}
+        parent_row = next(
+            (a for a in (accts or []) if str(a.get("code") or "").strip() == default_create.get("parent_code", "")),
+            None,
+        )
+        coa_id = next((a.get("chart_of_accounts_id") for a in (accts or []) if a.get("chart_of_accounts_id")), None)
+        if not coa_id:
+            coas = await fetch_many("chart_of_accounts", filters={"organization_id": str(organization_id)}, limit=1)
+            coa_id = coas[0]["id"] if coas else None
+        candidate_code = default_create["code"]
+        if candidate_code in existing_codes:
+            base_num = int(candidate_code) if candidate_code.isdigit() else 2110
+            for offset in range(1, 50):
+                alt = str(base_num + offset)
+                if alt not in existing_codes:
+                    candidate_code = alt
+                    break
+        return await insert_one(
+            "accounts",
+            data={
+                "organization_id": str(organization_id),
+                "chart_of_accounts_id": coa_id,
+                "parent_account_id": str(parent_row["id"]) if parent_row else None,
+                "code": candidate_code,
+                "name": default_create["name"],
+                "account_type": default_create["account_type"],
+                "normal_balance": default_create["normal_balance"],
+                "is_control_account": False,
+                "is_active": True,
+            },
+        )
     for a in leafs:
         if str(a.get("account_type") or "").upper() == account_type.upper():
             return a
@@ -187,6 +220,7 @@ async def record_pos_sale(
             preferred_codes=("1020", "1021"),
             account_type="ASSET",
             name_keywords=("cash in hand", "petty cash", "cash"),
+            default_create={"code": "1020", "name": "Cash", "account_type": "ASSET", "normal_balance": "DEBIT", "parent_code": "1000"},
         )
     else:
         tender_acct = await _pick_gl_account(
@@ -194,12 +228,14 @@ async def record_pos_sale(
             preferred_codes=("1010", "1011"),
             account_type="ASSET",
             name_keywords=("bank", "card", "merchant"),
+            default_create={"code": "1010", "name": "Bank", "account_type": "ASSET", "normal_balance": "DEBIT", "parent_code": "1000"},
         )
     rev_acct = await _pick_gl_account(
         organization_id,
         preferred_codes=("4120", "4100", "4010"),
         account_type="REVENUE",
         name_keywords=("sales revenue", "retail sales", "sales"),
+        default_create={"code": "4120", "name": "Sales Revenue", "account_type": "REVENUE", "normal_balance": "CREDIT", "parent_code": "4000"},
     )
 
     j_lines: List[Dict[str, Any]] = [
@@ -222,6 +258,7 @@ async def record_pos_sale(
             preferred_codes=("2110", "2115", "2130"),
             account_type="LIABILITY",
             name_keywords=("output - sales tax", "sales tax output", "output tax", "sales tax payable"),
+            default_create={"code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "normal_balance": "CREDIT", "parent_code": "2100"},
         )
         j_lines.append({
             "account_id": tax_acct["id"],
