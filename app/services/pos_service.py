@@ -197,8 +197,9 @@ async def record_pos_sale(
         lines=j_lines,
         source_type="POS_SALE",
     )
-    await accounting_service.validate_journal(entry_id=uuid.UUID(str(entry["id"])))
-    await accounting_service.post_journal(entry_id=uuid.UUID(str(entry["id"])))
+    entry_id_str = str((entry.get("entry") or entry)["id"])
+    await accounting_service.validate_journal(entry_id=uuid.UUID(entry_id_str))
+    await accounting_service.post_journal(entry_id=uuid.UUID(entry_id_str))
 
     # Resolve warehouse_id from payload, terminal, or org default warehouse
     resolved_wh_id: Optional[uuid.UUID] = None
@@ -246,7 +247,10 @@ async def record_pos_sale(
     fbr_qr_payload: Optional[str] = None
     fbr_status: Optional[str] = None
     if tax_d > 0 or bool(payload.get("fiscalize")):
-        einv = await fetch_one("org_einvoicing_settings", filters={"organization_id": str(organization_id)})
+        try:
+            einv = await fetch_one("organization_einvoicing_configs", filters={"organization_id": str(organization_id)})
+        except Exception:
+            einv = None
         pos_id = (einv or {}).get("fbr_pos_id") or "POS-DEFAULT"
         fbr_invoice_no = f"FBR-{pos_id}-{receipt_no}"
         fbr_status = "FISCALIZED" if (einv and einv.get("is_enabled")) else "LOCAL_QR_READY"
@@ -267,7 +271,7 @@ async def record_pos_sale(
             "discount_total": float(disc_d),
             "total": float(total_d),
             "items": clean_items,
-            "journal_entry_id": str(entry["id"]),
+            "journal_entry_id": entry_id_str,
             "fbr_invoice_number": fbr_invoice_no,
             "fbr_qr_payload": fbr_qr_payload,
             "fbr_status": fbr_status,

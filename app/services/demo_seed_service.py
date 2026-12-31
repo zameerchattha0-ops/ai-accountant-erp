@@ -165,8 +165,9 @@ async def seed_demo_showcase(
             ],
             source_type="DEMO_WHT",
         )
-        await accounting_service.validate_journal(entry_id=uuid.UUID(str(wht_entry["id"])))
-        await accounting_service.post_journal(entry_id=uuid.UUID(str(wht_entry["id"])))
+        wht_entry_id = uuid.UUID(str((wht_entry.get("entry") or wht_entry)["id"]))
+        await accounting_service.validate_journal(entry_id=wht_entry_id)
+        await accounting_service.post_journal(entry_id=wht_entry_id)
         summary["seeded"].append("wht_153_entry")
     else:
         summary["skipped"].append("wht_153_entry")
@@ -202,8 +203,8 @@ async def seed_demo_showcase(
                 "bank_account_id": str(ba["id"]),
                 "file_name": "meezan_dec_statement.csv",
                 "total_lines": 2,
-                "matched_lines": 0,
-                "status": "PENDING",
+                "imported_lines": 2,
+                "status": "COMPLETED",
             },
         )
         await insert_one(
@@ -211,13 +212,13 @@ async def seed_demo_showcase(
             data={
                 "organization_id": str(organization_id),
                 "import_id": str(imp["id"]),
-                "bank_account_id": str(ba["id"]),
+                "line_number": 1,
                 "transaction_date": today,
                 "description": "Counter Cash Deposit - Gulberg",
                 "reference": "DEP-8812",
-                "debit": 0.0,
-                "credit": 45000.0,
-                "status": "UNMATCHED",
+                "direction": "INBOUND",
+                "amount": 45000.0,
+                "is_matched": False,
             },
         )
         await insert_one(
@@ -225,13 +226,13 @@ async def seed_demo_showcase(
             data={
                 "organization_id": str(organization_id),
                 "import_id": str(imp["id"]),
-                "bank_account_id": str(ba["id"]),
+                "line_number": 2,
                 "transaction_date": today,
                 "description": "Bank SMS & Clearing Fee",
                 "reference": "FEE-12",
-                "debit": 350.0,
-                "credit": 0.0,
-                "status": "UNMATCHED",
+                "direction": "OUTBOUND",
+                "amount": 350.0,
+                "is_matched": False,
             },
         )
         summary["seeded"].append("bank_statement_lines(2)")

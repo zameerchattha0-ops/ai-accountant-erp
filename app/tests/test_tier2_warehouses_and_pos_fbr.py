@@ -72,7 +72,7 @@ async def test_pos_sale_generates_fbr_qr_and_deducts_warehouse():
             {"id": "a-rev", "code": "4000", "account_type": "REVENUE", "is_control_account": False},
             {"id": "a-tax", "code": "2100", "account_type": "LIABILITY", "is_control_account": False},
         ]
-        m_prep.return_value = {"id": entry_id}
+        m_prep.return_value = {"entry": {"id": entry_id}}
         m_ins.side_effect = lambda table, data: {"id": "sale-1", **data}
 
         res = await pos_service.record_pos_sale(
