@@ -521,11 +521,13 @@ export async function aiExecuteStream(
   const token = session?.access_token;
   const startedAt = performance.now();
 
+  const activeOrgId = typeof window !== "undefined" ? window.localStorage.getItem("erp_active_org_id") : null;
   const res = await fetch(`${API_BASE}/api/ai/execute-stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(activeOrgId ? { "X-Organization-Id": activeOrgId } : {}),
     },
     body: JSON.stringify(request),
   });
