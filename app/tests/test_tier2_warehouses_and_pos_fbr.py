@@ -322,3 +322,51 @@ async def test_llm_coa_reviewer_uses_llm_choice_and_creates_missing_leaf():
         assert res["tender"]["id"] == "leaf-bank"
         assert res["output_tax"]["id"] == "created-tax-leaf"
         assert res["output_tax"]["parent_account_id"] == hdr_tax_id
+
+
+def test_stock_purchase_above_50k_asks_item_quantity_and_wht():
+    from app.planner import _missing_fields
+
+    missing = _missing_fields(
+        "record_cash_purchase",
+        {
+            "supplier_name": "Al-Noor Agro Mills",
+            "amount": 60000.0,
+            "transaction_nature": "INVENTORY",
+            "item_description": "stock",
+            "payment_method": "BANK",
+            "transaction_date": "2026-12-31",
+        },
+    )
+    assert "item_description" in missing
+    assert "quantity" in missing
+    assert "wht_certificate" in missing
+
+
+@pytest.mark.asyncio
+async def test_record_cash_purchase_bank_and_wht_splits_credit():
+    from app.tools import _record_cash_purchase
+
+    org_id = uuid.uuid4()
+    with patch("app.accounting_engine.ensure_inventory_account", new_callable=AsyncMock, return_value={"id": "acct-inv", "name": "Inventory"}), \
+         patch("app.accounting_engine.ensure_bank_account", new_callable=AsyncMock, return_value={"gl_account_id": "acct-bank", "account_name": "Meezan Bank"}), \
+         patch("app.services.llm_coa_reviewer.review_and_resolve_accounts", new_callable=AsyncMock, return_value={"wht_payable": {"id": "acct-wht", "name": "WHT Payable u/s 153"}}), \
+         patch("app.services.accounting_service.prepare_journal", new_callable=AsyncMock) as m_prep, \
+         patch("app.services.accounting_service.validate_journal", new_callable=AsyncMock), \
+         patch("app.services.accounting_service.post_journal", new_callable=AsyncMock):
+        m_prep.return_value = {"entry": {"id": str(uuid.uuid4())}}
+        res = await _record_cash_purchase(
+            org_id,
+            amount=60000.0,
+            transaction_nature="INVENTORY",
+            payment_method="BANK",
+            bank_name="Meezan Bank",
+            wht_rate_percent=5.0,
+            description="Bank purchase: Basmati Rice from Al-Noor Agro Mills",
+        )
+        assert res.success is True
+        lines = m_prep.call_args.kwargs["lines"]
+        assert len(lines) == 3
+        assert lines[0]["account_id"] == "acct-inv" and lines[0]["debit"] == 60000.0
+        assert lines[1]["account_id"] == "acct-bank" and lines[1]["credit"] == 57000.0
+        assert lines[2]["account_id"] == "acct-wht" and lines[2]["credit"] == 3000.0

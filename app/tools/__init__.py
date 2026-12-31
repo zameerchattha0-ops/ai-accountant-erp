@@ -2755,25 +2755,64 @@ async def _record_cash_purchase(organization_id: uuid.UUID, **kw) -> ToolResult:
 
 
 
-    # ---- JOURNAL: Dr debit / Cr cash — prepared, validated, posted --------
+    # ---- JOURNAL: Dr debit / Cr Bank or Cash (and optional Sec 153 WHT) ----
+
+    _wht_rate = float(kw.get("wht_rate_percent") or 0.0)
+    _wht_amt = float(kw.get("wht_amount") or 0.0)
+    if _wht_amt <= 0 and _wht_rate > 0:
+        _wht_amt = round(amount * (_wht_rate / 100.0), 2)
 
     try:
+        if _wht_amt > 0 and _wht_amt < amount:
+            from app.services import accounting_service, llm_coa_reviewer
 
-        prepared = await record_cash_purchase(
+            wht_map = await llm_coa_reviewer.review_and_resolve_accounts(
+                organization_id,
+                context=f"Section 153 WHT Payable on purchase '{description}' amount={amount} wht={_wht_amt}",
+                roles=[{
+                    "role": "wht_payable",
+                    "account_type": "LIABILITY",
+                    "description": "Section 153 Withholding Tax Payable deducted at source",
+                    "preferred_codes": ("2250", "2120"),
+                    "name_keywords": ("wht", "withholding"),
+                    "default_create": {
+                        "code": "2250",
+                        "name": "WHT Payable u/s 153",
+                        "account_type": "LIABILITY",
+                        "normal_balance": "CREDIT",
+                        "parent_code": "2100",
+                    },
+                }],
+            )
+            wht_acct = wht_map["wht_payable"]
+            net_paid = round(amount - _wht_amt, 2)
+            prepared = await accounting_service.prepare_journal(
+                organization_id=organization_id,
+                transaction_date=transaction_date,
+                description=description,
+                lines=[
+                    {"account_id": str(debit_account["id"]), "description": description, "debit": amount, "credit": 0.0},
+                    {"account_id": str(cash_account["id"]), "description": f"Net payment ({_pm_hint}) - {description}", "debit": 0.0, "credit": net_paid},
+                    {"account_id": str(wht_acct["id"]), "description": f"Sec 153 WHT ({_wht_rate or round(_wht_amt * 100 / amount, 2)}%) - {description}", "debit": 0.0, "credit": _wht_amt},
+                ],
+                source_type="CASH_PURCHASE",
+            )
+        else:
+            prepared = await record_cash_purchase(
 
-            organization_id=organization_id,
+                organization_id=organization_id,
 
-            asset_account_id=uuid.UUID(str(debit_account["id"])),
+                asset_account_id=uuid.UUID(str(debit_account["id"])),
 
-            cash_account_id=uuid.UUID(str(cash_account["id"])),
+                cash_account_id=uuid.UUID(str(cash_account["id"])),
 
-            amount=amount,
+                amount=amount,
 
-            transaction_date=transaction_date,
+                transaction_date=transaction_date,
 
-            description=description,
+                description=description,
 
-        )
+            )
 
     except Exception as exc:  # noqa: BLE001 — never crash the turn
 
@@ -4287,6 +4326,8 @@ async def _create_expense(organization_id: uuid.UUID, **kw) -> ToolResult:
             supplier_id=kw.get("supplier_id"),
 
             account_hint_id=account_hint,
+
+            payment_method=kw.get("payment_method") or data.get("payment_method"),
 
         )
 

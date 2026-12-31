@@ -3488,7 +3488,7 @@ def plan(
     # Ensure any WHT exemption/deduction answer from clarification history is
     # preserved even across CLARIFICATION_DIVERTED / execute() re-runs.
     if (
-        intent in ("record_payment", "record_supplier_payment")
+        intent in ("record_payment", "record_supplier_payment", "record_purchase", "record_cash_purchase", "record_credit_purchase", "create_purchase_bill")
         and not entities.get("wht_status")
         and not entities.get("wht_decision")
         and entities.get("wht_exempt") is None
@@ -4430,6 +4430,32 @@ def _missing_fields(intent: str, entities: Dict[str, Any]) -> List[str]:
     if intent in ("record_receipt", "record_payment") and not entities.get("payment_method"):
 
         missing.append("payment_type")
+
+    if (
+        intent in (
+            "record_purchase",
+            "record_cash_purchase",
+            "record_credit_purchase",
+            "create_purchase_bill",
+        )
+        and str(entities.get("transaction_nature") or "").upper() == "INVENTORY"
+    ):
+        _raw_item = str(entities.get("item_description") or "").strip().lower()
+        if not _raw_item or _raw_item in ("stock", "inventory", "goods", "merchandise", "items"):
+            missing.append("item_description")
+        if not entities.get("quantity") and not entities.get("item_quantity") and not entities.get("items"):
+            missing.append("quantity")
+
+    if (
+        intent in ("record_purchase", "record_cash_purchase", "record_credit_purchase", "create_purchase_bill")
+        and float(entities.get("amount") or 0) >= 50000
+        and not entities.get("wht_status")
+        and not entities.get("wht_decision")
+        and not entities.get("wht_exempt")
+        and entities.get("wht_rate_percent") is None
+        and entities.get("wht_amount") is None
+    ):
+        missing.append("wht_certificate")
 
     if (
         intent in ("record_payment", "record_supplier_payment")

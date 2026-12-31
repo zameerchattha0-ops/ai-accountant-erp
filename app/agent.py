@@ -1912,7 +1912,9 @@ def _cash_purchase_fast_path_call(
 
     )
 
-    desc = f"Cash purchase — {item_desc}" if item_desc else "Cash purchase"
+    _pm_val = str(entities.get("payment_method") or "CASH").strip().upper()
+    _label_prefix = "Bank purchase" if _pm_val in ("BANK", "BANK_TRANSFER", "CHEQUE", "CARD") else "Cash purchase"
+    desc = f"{_label_prefix}: {item_desc}" if item_desc else _label_prefix
 
     if supplier:
 
@@ -1930,7 +1932,25 @@ def _cash_purchase_fast_path_call(
 
         "transaction_nature": nature,
 
+        "payment_method": _pm_val,
+
     }
+
+    if entities.get("bank_name"):
+
+        params["bank_name"] = str(entities["bank_name"]).strip()
+
+    if entities.get("bank_account_id"):
+
+        params["bank_account_id"] = str(entities["bank_account_id"])
+
+    if entities.get("wht_rate_percent") is not None:
+
+        params["wht_rate_percent"] = float(entities["wht_rate_percent"])
+
+    if entities.get("wht_amount") is not None:
+
+        params["wht_amount"] = float(entities["wht_amount"])
 
     if supplier:
 
