@@ -65,12 +65,12 @@ async def import_and_match_statement(
                 amt, direction = cr, "IN"
             elif dr > 0:
                 amt, direction = dr, "OUT"
-        if direction in ("IN", "INBOUND", "CR", "CREDIT"):
-            direction = "INBOUND"
-        elif direction in ("OUT", "OUTBOUND", "DR", "DEBIT"):
-            direction = "OUTBOUND"
+        if direction in ("IN", "INBOUND", "INFLOW", "CR", "CREDIT"):
+            direction = "INFLOW"
+        elif direction in ("OUT", "OUTBOUND", "OUTFLOW", "DR", "DEBIT"):
+            direction = "OUTFLOW"
         else:
-            direction = "INBOUND" if cr > 0 else "OUTBOUND"
+            direction = "INFLOW" if cr > 0 else "OUTFLOW"
         if amt <= 0:
             continue
         parsed_lines.append({
@@ -128,7 +128,7 @@ async def import_and_match_statement(
             tid = str(tx["id"])
             if tid in used_txn_ids:
                 continue
-            if ("INBOUND" if str(tx.get("direction") or "").upper() in ("IN", "INBOUND") else "OUTBOUND") != pl["direction"]:
+            if ("INFLOW" if str(tx.get("direction") or "").upper() in ("IN", "INBOUND", "INFLOW") else "OUTFLOW") != pl["direction"]:
                 continue
             if _dec(tx.get("amount")) != pl_amt:
                 continue
@@ -214,13 +214,13 @@ async def post_unmatched_statement_line(
         raise ValueError("Bank account not found.")
 
     amt = float(_dec(line.get("amount")))
-    direction_raw = str(line.get("direction") or "OUTBOUND").upper()
-    direction = "INBOUND" if direction_raw in ("IN", "INBOUND") else "OUTBOUND"
+    direction_raw = str(line.get("direction") or "OUTFLOW").upper()
+    direction = "INFLOW" if direction_raw in ("IN", "INBOUND", "INFLOW") else "OUTFLOW"
     desc = (description or line.get("description") or "Bank statement adjustment").strip()
     bank_gl_id = str(bank_acct["gl_account_id"])
     counter_gl_id = str(counter_account_id)
 
-    if direction == "INBOUND":
+    if direction == "INFLOW":
         j_lines = [
             {"account_id": bank_gl_id, "description": desc, "debit": amt, "credit": 0.0},
             {"account_id": counter_gl_id, "description": desc, "debit": 0.0, "credit": amt},
