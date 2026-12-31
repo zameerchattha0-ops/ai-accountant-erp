@@ -18,7 +18,7 @@ export default function TopBar() {
   const [showOrgMenu, setShowOrgMenu] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState("");
-  const [newOrgType, setNewOrgType] = useState("RETAIL");
+  const [newOrgType, setNewOrgType] = useState("TRADING");
   const [creating, setCreating] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
   const router = useRouter();
@@ -215,10 +215,12 @@ export default function TopBar() {
               value={newOrgType}
               onChange={(e) => setNewOrgType(e.target.value)}
             >
-              <option value="RETAIL">Retail / Trading</option>
-              <option value="SERVICES">Services / Agency</option>
+              <option value="TRADING">Retail / Trading</option>
+              <option value="E_COMMERCE">E-Commerce</option>
+              <option value="SERVICE_BUSINESS">Services / Agency</option>
               <option value="MANUFACTURING">Manufacturing</option>
-              <option value="AGRICULTURE">Agriculture</option>
+              <option value="SOFTWARE_HOUSE">Software / IT</option>
+              <option value="OTHER">Other / Agriculture</option>
             </select>
           </div>
           <button

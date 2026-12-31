@@ -82,6 +82,7 @@ _PREFIX_DOC_TYPE = {
     "PUR": "purchase_bill",
     "BILL": "purchase_bill",
     "INV": "invoice",
+    "QUT": "quotation",
     "QTN": "quotation",
     "PRD": "product",
 }
@@ -118,13 +119,13 @@ def normalize_reference(ref: str, doc_type: str) -> str:
         if digits and not _explicit_ref_doc_type(clean):
             return f"INV-{int(num_str):06d}"
     elif doc_type == "quotation":
-        m = re.match(r"^(QTN)[-_ \t]*(\d+)$", upper_clean)
+        m = re.match(r"^(QUT|QTN)[-_ \t]*(\d+)$", upper_clean)
         if m:
-            return f"QTN-{int(m.group(2)):06d}"
-        if upper_clean.startswith("QTN-"):
+            return f"{m.group(1)}-{int(m.group(2)):06d}"
+        if upper_clean.startswith(("QUT-", "QTN-")):
             return upper_clean
         if digits and not _explicit_ref_doc_type(clean):
-            return f"QTN-{int(num_str):06d}"
+            return f"QUT-{int(num_str):06d}"
     elif doc_type == "purchase_order":
         m = re.match(r"^(PO|RFQ|GRN)[-_ \t]*(\d+)$", upper_clean)
         if m:
