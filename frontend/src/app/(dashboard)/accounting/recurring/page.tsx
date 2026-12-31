@@ -67,9 +67,9 @@ export default function RecurringPage() {
     setMsg(null);
     try {
       const res = await runDueRecurring();
-      setMsg(
-        `Run complete: ${res.executed.length} executed, ${res.skipped.length} skipped, ${res.failed.length} failed.`
-      );
+      const generatedCount = (res.generated ?? res.executed ?? []).length;
+      const failedCount = (res.failed ?? []).length;
+      setMsg(`Run complete: ${generatedCount} generated, ${failedCount} failed.`);
       await loadAll();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Run due failed.");

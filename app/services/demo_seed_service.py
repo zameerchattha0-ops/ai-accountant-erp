@@ -57,7 +57,7 @@ async def seed_demo_showcase(
     # 1. Core GL accounts
     cash_acct = await _ensure_account(organization_id, code="1000", name="Cash in Hand", account_type="ASSET", normal_balance="DEBIT")
     bank_acct = await _ensure_account(organization_id, code="1010", name="Bank Account", account_type="ASSET", normal_balance="DEBIT")
-    wht_acct = await _ensure_account(organization_id, code="2210", name="WHT Payable u/s 153", account_type="LIABILITY", normal_balance="CREDIT")
+    wht_acct = await _ensure_account(organization_id, code="2250", name="WHT Payable u/s 153", account_type="LIABILITY", normal_balance="CREDIT")
     await _ensure_account(organization_id, code="2100", name="Sales Tax Payable", account_type="LIABILITY", normal_balance="CREDIT")
     await _ensure_account(organization_id, code="4000", name="Sales Revenue", account_type="REVENUE", normal_balance="CREDIT")
     rent_acct = await _ensure_account(organization_id, code="6100", name="Store Rent Expense", account_type="EXPENSE", normal_balance="DEBIT")

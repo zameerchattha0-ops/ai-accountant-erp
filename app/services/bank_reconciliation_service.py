@@ -65,8 +65,12 @@ async def import_and_match_statement(
                 amt, direction = cr, "IN"
             elif dr > 0:
                 amt, direction = dr, "OUT"
-        if direction not in ("IN", "OUT"):
-            direction = "IN" if cr > 0 else "OUT"
+        if direction in ("IN", "INBOUND", "CR", "CREDIT"):
+            direction = "INBOUND"
+        elif direction in ("OUT", "OUTBOUND", "DR", "DEBIT"):
+            direction = "OUTBOUND"
+        else:
+            direction = "INBOUND" if cr > 0 else "OUTBOUND"
         if amt <= 0:
             continue
         parsed_lines.append({
@@ -124,7 +128,7 @@ async def import_and_match_statement(
             tid = str(tx["id"])
             if tid in used_txn_ids:
                 continue
-            if str(tx.get("direction") or "").upper() != pl["direction"]:
+            if ("INBOUND" if str(tx.get("direction") or "").upper() in ("IN", "INBOUND") else "OUTBOUND") != pl["direction"]:
                 continue
             if _dec(tx.get("amount")) != pl_amt:
                 continue
@@ -210,12 +214,13 @@ async def post_unmatched_statement_line(
         raise ValueError("Bank account not found.")
 
     amt = float(_dec(line.get("amount")))
-    direction = str(line.get("direction") or "OUT").upper()
+    direction_raw = str(line.get("direction") or "OUTBOUND").upper()
+    direction = "INBOUND" if direction_raw in ("IN", "INBOUND") else "OUTBOUND"
     desc = (description or line.get("description") or "Bank statement adjustment").strip()
     bank_gl_id = str(bank_acct["gl_account_id"])
     counter_gl_id = str(counter_account_id)
 
-    if direction == "IN":
+    if direction == "INBOUND":
         j_lines = [
             {"account_id": bank_gl_id, "description": desc, "debit": amt, "credit": 0.0},
             {"account_id": counter_gl_id, "description": desc, "debit": 0.0, "credit": amt},
@@ -234,8 +239,9 @@ async def post_unmatched_statement_line(
         source_type="BANK_RECONCILIATION",
         source_id=line_id,
     )
-    await accounting_service.validate_journal(entry_id=uuid.UUID(str(entry["id"])))
-    await accounting_service.post_journal(entry_id=uuid.UUID(str(entry["id"])))
+    entry_id_str = str((entry.get("entry") or entry)["id"])
+    await accounting_service.validate_journal(entry_id=uuid.UUID(entry_id_str))
+    await accounting_service.post_journal(entry_id=uuid.UUID(entry_id_str))
 
     txn = await insert_one(
         "bank_transactions",
@@ -248,7 +254,7 @@ async def post_unmatched_statement_line(
             "description": desc,
             "reference": line.get("reference"),
             "status": "RECONCILED",
-            "journal_entry_id": str(entry["id"]),
+            "journal_entry_id": entry_id_str,
         },
     )
     await update_one(
@@ -260,6 +266,6 @@ async def post_unmatched_statement_line(
     return {
         "ok": True,
         "line_id": str(line_id),
-        "journal_entry_id": str(entry["id"]),
+        "journal_entry_id": entry_id_str,
         "bank_transaction_id": str(txn["id"]),
     }

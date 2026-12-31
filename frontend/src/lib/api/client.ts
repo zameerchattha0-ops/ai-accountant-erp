@@ -1564,7 +1564,12 @@ export async function createRecurringTemplate(payload: {
   });
 }
 
-export async function runDueRecurring(): Promise<{ executed: unknown[]; skipped: unknown[]; failed: unknown[] }> {
+export async function runDueRecurring(): Promise<{
+  generated?: unknown[];
+  executed?: unknown[];
+  skipped?: unknown[];
+  failed?: unknown[];
+}> {
   return fetchApi("/api/recurring/run-due", { method: "POST" });
 }
 
