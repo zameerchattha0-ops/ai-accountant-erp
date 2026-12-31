@@ -85,12 +85,12 @@ async def seed_demo_showcase(
             "products",
             data={
                 "organization_id": str(organization_id),
-                "sku": "DEMO-RICE-5KG",
+                "product_code": "DEMO-RICE-5KG",
                 "name": "Organic Basmati Rice 5kg",
                 "unit_price": 2400.0,
                 "cost_price": 1850.0,
-                "unit_of_measure": "Bag",
-                "status": "ACTIVE",
+                "unit": "Bag",
+                "is_stock_tracked": True,
                 "is_active": True,
             },
         )
@@ -98,12 +98,12 @@ async def seed_demo_showcase(
             "products",
             data={
                 "organization_id": str(organization_id),
-                "sku": "DEMO-OIL-1L",
+                "product_code": "DEMO-OIL-1L",
                 "name": "Cold-Pressed Mustard Oil 1L",
                 "unit_price": 950.0,
                 "cost_price": 720.0,
-                "unit_of_measure": "Bottle",
-                "status": "ACTIVE",
+                "unit": "Bottle",
+                "is_stock_tracked": True,
                 "is_active": True,
             },
         )
@@ -179,7 +179,7 @@ async def seed_demo_showcase(
             data={
                 "organization_id": str(organization_id),
                 "account_name": "Meezan Bank - Gulberg Branch",
-                "account_number": "0214-0109283741",
+                "account_number_masked": "****3741",
                 "bank_name": "Meezan Bank",
                 "gl_account_id": str(bank_acct["id"]),
                 "currency_code": "PKR",
