@@ -2898,10 +2898,10 @@ async def _record_cash_purchase(organization_id: uuid.UUID, **kw) -> ToolResult:
     items_to_sync = list(kw.get("items") or [])
     if not items_to_sync and (kw.get("item_description") or kw.get("description")):
         desc = str(kw.get("item_description") or kw.get("description")).strip()
-        if desc.lower().startswith("cash purchase — "):
-            desc = desc[16:].strip()
-        elif desc.lower().startswith("cash purchase"):
-            desc = desc[13:].strip()
+        for _pfx in ("cash purchase — ", "bank purchase: ", "cash purchase: ", "bank purchase", "cash purchase"):
+            if desc.lower().startswith(_pfx):
+                desc = desc[len(_pfx):].strip()
+                break
         if " from " in desc:
             desc = desc.split(" from ")[0].strip()
         if desc:
@@ -3004,6 +3004,25 @@ async def _record_cash_purchase(organization_id: uuid.UUID, **kw) -> ToolResult:
                         description=item.get("description"),
 
                     )
+
+                    try:
+                        from app.database import fetch_one as _wh_fetch_one
+                        from app.services import warehouse_service as _wh_svc
+                        from decimal import Decimal as _WhDec
+
+                        _def_wh = await _wh_fetch_one(
+                            "warehouses",
+                            filters={"organization_id": str(organization_id), "is_default": True, "is_active": True},
+                        )
+                        if _def_wh and _def_wh.get("id") and qty > 0:
+                            await _wh_svc.adjust_warehouse_stock(
+                                organization_id,
+                                warehouse_id=uuid.UUID(str(_def_wh["id"])),
+                                product_id=uuid.UUID(str(pid)),
+                                delta_quantity=_WhDec(str(qty)),
+                            )
+                    except Exception:
+                        pass
 
                     received.append({
 
