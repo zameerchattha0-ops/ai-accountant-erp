@@ -208,6 +208,7 @@ CANONICAL_INTENTS: FrozenSet[str] = frozenset(
         # (see MODEL_ONLY_INTENTS; coverage for reversal/correction/adjustment/compound).
         "reverse_journal", "record_correction", "record_adjustment", "update_document_status",
         "create_compound_journal",
+        "configure_einvoicing", "get_einvoicing_status", "submit_invoice_to_fbr",
     }
 )
 

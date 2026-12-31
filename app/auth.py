@@ -264,20 +264,22 @@ def _resolve_secret_candidates(raw_secret: str) -> List[bytes]:
 
 async def _resolve_membership(
     user_id: uuid.UUID,
+    requested_org_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Find the user's ACTIVE organization membership.
+    """Find the user's ACTIVE organization membership, honoring requested_org_id if valid."""
+    if requested_org_id:
+        try:
+            org_uuid = str(uuid.UUID(str(requested_org_id).strip()))
+            scoped = await fetch_many(
+                "organization_members",
+                filters={"user_id": str(user_id), "organization_id": org_uuid, "status": "ACTIVE"},
+                limit=1,
+            )
+            if scoped:
+                return scoped[0]
+        except (ValueError, TypeError):
+            pass
 
-    SECURITY: the query is filtered on ``status = 'ACTIVE'`` and there is
-    deliberately NO fallback to unfiltered rows.  The previous fallback ran a
-    status-agnostic lookup whenever no ACTIVE membership was found, which
-    authenticated SUSPENDED and REMOVED members and then handed them a full
-    AuthContext for that organization.  Deactivating a user must revoke
-    access, so "no ACTIVE membership" now means "not a member".
-
-    Ordered by ``created_at`` for determinism: a user who belongs to several
-    organizations always resolves to the same (oldest) membership instead of
-    an arbitrary row whose identity depended on the planner's row order.
-    """
     members = await fetch_many(
         "organization_members",
         filters={"user_id": str(user_id), "status": "ACTIVE"},
@@ -373,6 +375,7 @@ async def build_auth_context_for_user(user_id: uuid.UUID) -> AuthContext:
 
 async def authenticate(
     authorization: Optional[str] = None,
+    requested_org_id: Optional[str] = None,
 ) -> AuthContext:
     """Authenticate a request from the Authorization header.
 
@@ -399,7 +402,7 @@ async def authenticate(
         raise HTTPException(status_code=401, detail="Invalid token: malformed user ID")
 
     # Resolve organisation membership
-    membership = await _resolve_membership(user_id)
+    membership = await _resolve_membership(user_id, requested_org_id=requested_org_id)
     if not membership:
         raise HTTPException(
             status_code=403,
@@ -485,7 +488,7 @@ async def authenticate_header(
     """
     # Try JWT first
     if authorization and authorization.startswith("Bearer "):
-        return await authenticate(authorization)
+        return await authenticate(authorization, requested_org_id=x_organization_id)
 
     # Fallback to header-based auth (development ONLY).
     # SECURITY: ignored unless running in development with the explicit

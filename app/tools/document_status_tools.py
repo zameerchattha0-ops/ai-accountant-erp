@@ -408,8 +408,9 @@ async def update_document_status(
 
             await update_one(
                 table_name,
+                row_id=uuid.UUID(str(doc["id"])),
+                organization_id=organization_id,
                 data=upd_data,
-                filters={"id": str(doc["id"]), "organization_id": str(organization_id)},
             )
 
             party_name = await _resolve_party_name(organization_id, norm_type, doc)

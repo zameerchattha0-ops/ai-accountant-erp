@@ -49,6 +49,12 @@ async function fetchApi<T>(path: string, options: RequestInit = {}): Promise<T> 
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
     }
+    if (typeof window !== "undefined") {
+      const activeOrgId = window.localStorage.getItem("erp_active_org_id");
+      if (activeOrgId) {
+        headers["X-Organization-Id"] = activeOrgId;
+      }
+    }
 
     const res = await fetch(`${API_BASE}${path}`, {
       ...options,

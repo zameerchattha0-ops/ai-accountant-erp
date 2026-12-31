@@ -20,12 +20,33 @@ export interface OrgContext {
   logo_url: string | null;
 }
 
+export interface OrgSummary {
+  organization_id: string;
+  name: string;
+  roleCode: string;
+  logo_url: string | null;
+}
+
 export interface UseOrgResult {
   org: OrgContext | null;
+  orgs: OrgSummary[];
   roleCode: string;
   loading: boolean;
   error: string | null;
   refresh: () => void;
+  switchOrg: (organizationId: string) => void;
+}
+
+const ACTIVE_ORG_STORAGE_KEY = "erp_active_org_id";
+
+export function getActiveOrgId(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(ACTIVE_ORG_STORAGE_KEY);
+}
+
+export function setActiveOrgId(organizationId: string): void {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(ACTIVE_ORG_STORAGE_KEY, organizationId);
 }
 
 /* ---- Session-wide org cache (performance core) ---------------------
@@ -38,6 +59,7 @@ export interface UseOrgResult {
    synchronously from the snapshot. Visuals unchanged — just no lag. */
 interface OrgSnapshot {
   org: OrgContext;
+  orgs: OrgSummary[];
   roleCode: string;
 }
 
@@ -110,8 +132,26 @@ export async function loadOrgContext(force = false): Promise<OrgSnapshot | null>
 
       if (dbError) throw dbError;
 
-      const membership = data?.[0];
-      if (!membership) return null;
+      const rows = (data ?? []) as unknown as Array<{
+        organization_id: string;
+        organization: OrgContext | OrgContext[];
+        role: { code: string } | { code: string }[] | null;
+      }>;
+      if (!rows.length) return null;
+
+      const allOrgs: OrgSummary[] = rows.map((r) => {
+        const o = Array.isArray(r.organization) ? r.organization[0] : r.organization;
+        const rc = Array.isArray(r.role) ? r.role[0]?.code ?? "" : r.role?.code ?? "";
+        return {
+          organization_id: r.organization_id,
+          name: o?.name || "Organization",
+          roleCode: rc,
+          logo_url: o?.logo_url ?? null,
+        };
+      });
+
+      const savedId = getActiveOrgId();
+      const membership = (savedId ? rows.find((r) => r.organization_id === savedId) : null) ?? rows[0];
 
       const orgRow = (membership.organization as unknown as OrgContext[])?.[0]
         ?? (membership.organization as unknown as OrgContext);
@@ -119,7 +159,8 @@ export async function loadOrgContext(force = false): Promise<OrgSnapshot | null>
         ?? (membership.role as unknown as { code: string })?.code
         ?? "";
 
-      orgCache = { org: { ...orgRow, organization_id: membership.organization_id }, roleCode: role };
+      setActiveOrgId(membership.organization_id);
+      orgCache = { org: { ...orgRow, organization_id: membership.organization_id }, orgs: allOrgs, roleCode: role };
       return orgCache;
     } catch (e) {
       // Surface the failure to the caller but DON'T poison the cache.
@@ -179,5 +220,19 @@ export function useOrg(): UseOrgResult {
     return () => { cancelled = true; };
   }, [tick]);
 
-  return { org: snapshot?.org ?? null, roleCode: snapshot?.roleCode ?? "", loading, error, refresh };
+  const switchOrg = useCallback((organizationId: string) => {
+    setActiveOrgId(organizationId);
+    clearOrgCache();
+    window.location.reload();
+  }, []);
+
+  return {
+    org: snapshot?.org ?? null,
+    orgs: snapshot?.orgs ?? [],
+    roleCode: snapshot?.roleCode ?? "",
+    loading,
+    error,
+    refresh,
+    switchOrg,
+  };
 }

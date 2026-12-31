@@ -1589,6 +1589,8 @@ export default function PurchaseOrdersPage() {
                             <option value="4">IT Services (4%)</option>
                             <option value="7">Specified Services (7%)</option>
                             <option value="7.5">Contracts - Corporate (7.5%)</option>
+                            <option value="8">Contracts - Individual/AOP (8%)</option>
+                            <option value="1.5">Advertising &amp; Media (1.5%)</option>
                             <option value="14">Other Services (14%)</option>
                             <option value="15">Professional Services (15%)</option>
                           </select>

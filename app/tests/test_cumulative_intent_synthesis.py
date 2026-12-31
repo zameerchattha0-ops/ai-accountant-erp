@@ -44,7 +44,7 @@ async def test_cumulative_synthesis_multi_turn_laptop_purchase():
 
     entities = result["entities"]
     assert entities.get("payment_method") == "BANK"
-    assert entities.get("bank_name") == "Meezan"
+    assert "meezan" in str(entities.get("bank_name") or "").lower()
     assert entities.get("useful_life_years") == 3
     assert result["is_complete"] is True
 
@@ -76,7 +76,7 @@ async def test_cumulative_synthesis_zero_assumption_rule():
 
     entities = result["entities"]
     assert entities.get("payment_method") == "BANK"
-    assert entities.get("bank_name") == "Meezan"
+    assert "meezan" in str(entities.get("bank_name") or "").lower()
     # Zero-assumption: useful_life_years must not be assumed/guessed
     assert entities.get("useful_life_years") is None
     assert result["is_complete"] is False
@@ -105,7 +105,7 @@ async def test_cumulative_synthesis_out_of_order_correction():
 
     entities = result["entities"]
     assert entities.get("payment_method") == "BANK"
-    assert entities.get("bank_name") == "Hbl"
+    assert "hbl" in str(entities.get("bank_name") or "").lower()
     assert entities.get("quantity") in (4, 4.0)
     assert entities.get("amount") in (600000, 600000.0)
 

@@ -138,3 +138,38 @@ async def test_recurring_endpoints_call_service_with_keyword_args():
         )
         assert st_res["status"] == "paused"
         assert m_st.call_args.kwargs["status"] == "paused"
+
+
+@pytest.mark.asyncio
+async def test_update_document_status_quotation_accepted():
+    from app.tools import document_status_tools
+
+    org_id = uuid.uuid4()
+    qtn_id = uuid.uuid4()
+
+    with patch("app.tools.document_status_tools.fetch_many", new_callable=AsyncMock) as m_many, \
+         patch("app.tools.document_status_tools.fetch_one", new_callable=AsyncMock) as m_one, \
+         patch("app.tools.document_status_tools.update_one", new_callable=AsyncMock) as m_upd:
+        m_many.return_value = [
+            {
+                "id": str(qtn_id),
+                "quotation_number": "QTN-000001",
+                "status": "DRAFT",
+                "total": 30000.0,
+                "quotation_date": "2026-12-31",
+            }
+        ]
+        m_one.return_value = None
+        m_upd.return_value = {"id": str(qtn_id), "status": "ACCEPTED"}
+
+        res = await document_status_tools.update_document_status(
+            org_id,
+            document_type="quotation",
+            target_status="ACCEPTED",
+            document_reference="QTN-000001",
+        )
+        assert res.success is True
+        m_upd.assert_awaited_once()
+        assert m_upd.call_args.kwargs["row_id"] == qtn_id
+        assert m_upd.call_args.kwargs["organization_id"] == org_id
+        assert m_upd.call_args.kwargs["data"]["status"] == "ACCEPTED"

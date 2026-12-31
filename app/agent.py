@@ -9664,11 +9664,22 @@ async def execute(
                         execution_plan.intent, execution_plan.missing_fields, execution_plan.extracted_entities
                     )
 
-        # Section 73 Cash Limitation Guard (> PKR 50,000 cash payment)
+        # Section 73 Cash Limitation Guard (> PKR 50,000 cash payment, > PKR 250,000 for fixed assets)
+        _sec73_limit = 250000.0 if execution_plan.intent == "register_fixed_asset" else 50000.0
+        _pm_upper = str(execution_plan.extracted_entities.get("payment_method") or "").upper()
+        _msg_l = user_message.lower()
+        _explicit_cash = (
+            _pm_upper == "CASH"
+            or (
+                "not cash" not in _msg_l
+                and "cash discount" not in _msg_l
+                and bool(re.search(r"\b(?:in|via|by|through|paid)\s+cash\b|\bcash\s+(?:paid|payment|purchase)\b", _msg_l))
+            )
+        )
         if (
-            execution_plan.intent in ("record_payment", "record_supplier_payment", "record_expense", "create_expense", "record_cash_purchase")
-            and (str(execution_plan.extracted_entities.get("payment_method") or "").upper() == "CASH" or "cash" in user_message.lower())
-            and float(execution_plan.extracted_entities.get("amount") or 0.0) > 50000.0
+            execution_plan.intent in ("record_payment", "record_supplier_payment", "record_expense", "create_expense", "record_cash_purchase", "register_fixed_asset")
+            and _explicit_cash
+            and float(execution_plan.extracted_entities.get("amount") or 0.0) > _sec73_limit
         ):
             from app.conversation_harness import validate_compliance_prerequisites
             _guard = validate_compliance_prerequisites(
@@ -9678,12 +9689,13 @@ async def execute(
             )
             if _guard:
                 execution_plan.requires_clarification = True
-                execution_plan.clarification_questions = [
-                    f"⚠️ {_guard[0]}\n\nPlease confirm how you would like to proceed:"
-                ]
-                execution_plan.extracted_entities["question_options"] = [
-                    ["Pay via Bank Transfer (Recommended)", "Pay via Crossed Cheque", "Proceed with Cash (disallowance risk)"]
-                ]
+                if not execution_plan.clarification_questions:
+                    execution_plan.clarification_questions = [
+                        f"⚠️ {_guard[0]}\n\nPlease confirm how you would like to proceed:"
+                    ]
+                    execution_plan.extracted_entities["question_options"] = [
+                        ["Pay via Bank Transfer (Recommended)", "Pay via Crossed Cheque", "Proceed with Cash (disallowance risk)"]
+                    ]
 
 
 

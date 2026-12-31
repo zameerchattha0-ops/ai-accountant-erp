@@ -5046,6 +5046,7 @@ async def _get_purchase_order(organization_id: uuid.UUID, **kw) -> ToolResult:
         success=bool(data),
         data=data,
         message=f"Purchase order: {data.get('po_number') if data else 'Not found'}",
+        error=None if data else "Purchase order not found.",
     )
 
 

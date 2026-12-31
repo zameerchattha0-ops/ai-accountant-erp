@@ -227,6 +227,19 @@ async def record_pos_sale(
                     product_id=uuid.UUID(str(it["product_id"])),
                     delta_quantity=-Decimal(str(it["quantity"])),
                 )
+                await insert_one(
+                    "inventory_movements",
+                    data={
+                        "organization_id": str(organization_id),
+                        "product_id": str(it["product_id"]),
+                        "direction": "ISSUE",
+                        "quantity": float(it["quantity"]),
+                        "unit_cost": 0.0,
+                        "source_type": "POS_SALE",
+                        "movement_date": sale_date,
+                        "description": f"POS Sale {receipt_no}",
+                    },
+                )
 
     # FBR Tier-1 POS fiscalization metadata when taxable or fiscalize requested
     fbr_invoice_no: Optional[str] = None
