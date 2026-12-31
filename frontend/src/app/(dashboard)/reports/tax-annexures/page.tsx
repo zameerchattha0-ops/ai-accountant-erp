@@ -130,7 +130,49 @@ export default function TaxAnnexuresPage() {
         .order("invoice_date", { ascending: true });
 
       if (sErr) throw sErr;
-      setSalesRows((sData as unknown as SalesInvoiceRow[]) ?? []);
+
+      // 1b. Include taxable Retail POS Sales in Annexure-C (B2C Domestic Sales)
+      const { data: posData } = await supabase
+        .from("pos_sales")
+        .select("id, receipt_number, fbr_invoice_number, sale_date, subtotal, discount_total, tax_total, total")
+        .eq("organization_id", org.organization_id)
+        .gte("sale_date", startStr)
+        .lte("sale_date", endStr)
+        .gt("tax_total", 0)
+        .order("sale_date", { ascending: true });
+
+      const mappedPosSales = ((posData ?? []) as unknown as {
+        id: string;
+        receipt_number: string;
+        fbr_invoice_number?: string | null;
+        sale_date: string;
+        subtotal: number | string;
+        discount_total?: number | string | null;
+        tax_total: number | string;
+        total: number | string;
+      }[]).map((p) => ({
+        id: p.id,
+        invoice_number: p.fbr_invoice_number || p.receipt_number,
+        invoice_date: p.sale_date,
+        subtotal: Number(p.subtotal || 0) - Number(p.discount_total || 0),
+        tax_total: Number(p.tax_total || 0),
+        total: Number(p.total || 0),
+        status: "POSTED",
+        customer: {
+          id: "pos-walkin",
+          name: "POS Walk-in Consumer",
+          customer_code: "POS",
+          tax_number: null,
+          strn: null,
+          sales_tax_status: "UNREGISTERED",
+        },
+      }));
+
+      const combinedSales = [
+        ...((sData as unknown as SalesInvoiceRow[]) ?? []),
+        ...(mappedPosSales as unknown as SalesInvoiceRow[]),
+      ].sort((a, b) => String(a.invoice_date || "").localeCompare(String(b.invoice_date || "")));
+      setSalesRows(combinedSales);
 
       // 2. Fetch Purchase Bills for Annexure-A
       const { data: pData, error: pErr } = await supabase
