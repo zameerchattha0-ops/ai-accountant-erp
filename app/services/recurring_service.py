@@ -265,10 +265,15 @@ async def _execute_template(
     template: Dict[str, Any],
     due_date: str,
 ) -> Dict[str, Any]:
-    """Resolve accounts and post (prepare → validate → post) the journal."""
+    """Resolve leaf accounts (via LLM COA reviewer if needed) and post the journal."""
+    from app.services import llm_coa_reviewer
+
+    leafs, _, _ = await llm_coa_reviewer.load_leaf_and_header_accounts(organization_id)
+    leaf_ids = {str(a["id"]) for a in leafs if a.get("id")}
+
     journal_template = template.get("journal_template") or {}
     lines = []
-    for item in journal_template.get("lines") or []:
+    for idx, item in enumerate(journal_template.get("lines") or []):
         account = None
         if item.get("account_code"):
             account = await account_repo.get_account_by_code(
@@ -289,19 +294,34 @@ async def _execute_template(
                 ),
                 matches[0] if matches else None,
             )
-        if account is None:
-            raise ValueError(
-                f"Recurring template account "
-                f"'{item.get('account_code') or item.get('account_name')}' "
-                "does not exist in this organization's chart of accounts."
+        line_desc = (
+            item.get("description")
+            or journal_template.get("description")
+            or template.get("name")
+            or "Recurring entry"
+        )
+        # If account is missing OR is a parent/header account (not in leaf_ids), route via LLM COA reviewer
+        if account is None or (leaf_ids and str(account.get("id")) not in leaf_ids):
+            is_debit = float(item.get("debit", 0) or 0) > 0
+            reviewed = await llm_coa_reviewer.review_and_resolve_accounts(
+                organization_id,
+                context=f"Recurring template '{template.get('name')}' ({line_desc}) line {idx + 1} ({'DEBIT' if is_debit else 'CREDIT'})",
+                roles=[{
+                    "role": "line",
+                    "account_type": "EXPENSE" if is_debit else "LIABILITY",
+                    "description": f"{line_desc} ({'debit leg' if is_debit else 'credit leg'})",
+                    "default_create": (
+                        {"code": "6000", "name": "General Operating Expense", "account_type": "EXPENSE", "normal_balance": "DEBIT", "parent_code": "6000"}
+                        if is_debit
+                        else {"code": "2220", "name": "Accrued Expenses", "account_type": "LIABILITY", "normal_balance": "CREDIT", "parent_code": "2200"}
+                    ),
+                }],
             )
+            account = reviewed["line"]
         lines.append(
             {
                 "account_id": str(account["id"]),
-                "description": item.get("description")
-                or journal_template.get("description")
-                or template.get("name")
-                or "Recurring entry",
+                "description": line_desc,
                 "debit": float(item.get("debit", 0) or 0),
                 "credit": float(item.get("credit", 0) or 0),
             }

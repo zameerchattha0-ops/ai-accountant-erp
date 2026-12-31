@@ -186,7 +186,7 @@ async def post_unmatched_statement_line(
     organization_id: uuid.UUID,
     *,
     line_id: uuid.UUID,
-    counter_account_id: uuid.UUID,
+    counter_account_id: Optional[uuid.UUID] = None,
     description: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Post a balanced journal for an unmatched bank statement line and mark it reconciled."""
@@ -218,7 +218,27 @@ async def post_unmatched_statement_line(
     direction = "INFLOW" if direction_raw in ("IN", "INBOUND", "INFLOW") else "OUTFLOW"
     desc = (description or line.get("description") or "Bank statement adjustment").strip()
     bank_gl_id = str(bank_acct["gl_account_id"])
-    counter_gl_id = str(counter_account_id)
+    if counter_account_id:
+        counter_gl_id = str(counter_account_id)
+    else:
+        from app.services import llm_coa_reviewer
+
+        expected_type = "REVENUE" if direction == "INFLOW" else "EXPENSE"
+        acct_map = await llm_coa_reviewer.review_and_resolve_accounts(
+            organization_id,
+            context=f"Bank Statement {direction}: '{desc}' amount={amt}",
+            roles=[{
+                "role": "counter",
+                "account_type": expected_type,
+                "description": f"Counter account for bank statement {direction}: {desc}",
+                "default_create": (
+                    {"code": "4900", "name": "Other Income", "account_type": "REVENUE", "normal_balance": "CREDIT", "parent_code": "4000"}
+                    if direction == "INFLOW"
+                    else {"code": "6710", "name": "Bank Charges", "account_type": "EXPENSE", "normal_balance": "DEBIT", "parent_code": "6700"}
+                ),
+            }],
+        )
+        counter_gl_id = str(acct_map["counter"]["id"])
 
     if direction == "INFLOW":
         j_lines = [

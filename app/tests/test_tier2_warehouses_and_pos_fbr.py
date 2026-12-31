@@ -56,7 +56,8 @@ async def test_pos_sale_generates_fbr_qr_and_deducts_warehouse():
     entry_id = str(uuid.uuid4())
 
     with patch("app.services.pos_service.fetch_one", new_callable=AsyncMock) as m_one, \
-         patch("app.services.pos_service.fetch_many", new_callable=AsyncMock) as m_many, \
+         patch("app.services.llm_coa_reviewer.fetch_many", new_callable=AsyncMock) as m_many, \
+         patch("app.services.llm_coa_reviewer.insert_one", new_callable=AsyncMock) as m_coa_ins, \
          patch("app.services.pos_service.insert_one", new_callable=AsyncMock) as m_ins, \
          patch("app.services.accounting_service.prepare_journal", new_callable=AsyncMock) as m_prep, \
          patch("app.services.accounting_service.validate_journal", new_callable=AsyncMock), \
@@ -68,10 +69,11 @@ async def test_pos_sale_generates_fbr_qr_and_deducts_warehouse():
             {"is_enabled": True, "fbr_pos_id": "192837"},  # einvoicing settings
         ]
         m_many.return_value = [
-            {"id": "a-cash", "code": "1000", "account_type": "ASSET", "is_control_account": False},
-            {"id": "a-rev", "code": "4000", "account_type": "REVENUE", "is_control_account": False},
-            {"id": "a-tax", "code": "2100", "account_type": "LIABILITY", "is_control_account": False},
+            {"id": "a-cash", "code": "1010", "name": "Bank", "account_type": "ASSET", "is_control_account": False, "parent_account_id": None},
+            {"id": "a-rev", "code": "4120", "name": "Sales Revenue", "account_type": "REVENUE", "is_control_account": False, "parent_account_id": None},
+            {"id": "a-tax", "code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "is_control_account": False, "parent_account_id": None},
         ]
+        m_coa_ins.side_effect = lambda table, data: {"id": "created-coa", **data}
         m_prep.return_value = {"entry": {"id": entry_id}}
         m_ins.side_effect = lambda table, data: {"id": "sale-1", **data}
 
@@ -194,7 +196,7 @@ async def test_pos_segregates_cash_card_and_skips_parent_headers():
     ]
 
     with patch("app.services.pos_service.fetch_one", new_callable=AsyncMock) as m_one, \
-         patch("app.services.pos_service.fetch_many", new_callable=AsyncMock) as m_many, \
+         patch("app.services.llm_coa_reviewer.fetch_many", new_callable=AsyncMock) as m_many, \
          patch("app.services.pos_service.insert_one", new_callable=AsyncMock) as m_ins, \
          patch("app.services.accounting_service.prepare_journal", new_callable=AsyncMock) as m_prep, \
          patch("app.services.accounting_service.validate_journal", new_callable=AsyncMock), \
@@ -281,3 +283,42 @@ async def test_pos_auto_creates_missing_leaf_output_sales_tax_account():
         assert acct["code"] == "2110"
         assert acct["name"] == "Output - Sales Tax Payable"
         assert acct["parent_account_id"] == hdr_tax_id
+
+
+@pytest.mark.asyncio
+async def test_llm_coa_reviewer_uses_llm_choice_and_creates_missing_leaf():
+    from app.services import llm_coa_reviewer
+
+    org_id = uuid.uuid4()
+    hdr_tax_id = str(uuid.uuid4())
+    coa_id = str(uuid.uuid4())
+    coa_rows = [
+        {"id": hdr_tax_id, "code": "2100", "name": "Tax Payables", "account_type": "LIABILITY", "is_control_account": False, "parent_account_id": None, "chart_of_accounts_id": coa_id},
+        {"id": "leaf-bank", "code": "1010", "name": "Bank", "account_type": "ASSET", "is_control_account": False, "parent_account_id": None, "chart_of_accounts_id": coa_id},
+        {"id": "leaf-cash", "code": "1020", "name": "Cash", "account_type": "ASSET", "is_control_account": False, "parent_account_id": None, "chart_of_accounts_id": coa_id},
+    ]
+
+    class _FakeLLM:
+        async def generate_text_light(self, prompt: str) -> str:
+            return '{"tender": "leaf-bank", "output_tax": "CREATE"}'
+
+    with patch("app.services.llm_coa_reviewer.fetch_many", new_callable=AsyncMock, return_value=coa_rows), \
+         patch("app.services.llm_coa_reviewer.insert_one", new_callable=AsyncMock) as m_ins, \
+         patch("app.ai_orchestrator.get_client", return_value=_FakeLLM()):
+        m_ins.side_effect = lambda table, data: {"id": "created-tax-leaf", **data}
+        res = await llm_coa_reviewer.review_and_resolve_accounts(
+            org_id,
+            context="POS CARD sale with GST",
+            roles=[
+                {"role": "tender", "account_type": "ASSET", "description": "Card bank tender"},
+                {
+                    "role": "output_tax",
+                    "account_type": "LIABILITY",
+                    "description": "Output Sales Tax Payable",
+                    "default_create": {"code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "normal_balance": "CREDIT", "parent_code": "2100"},
+                },
+            ],
+        )
+        assert res["tender"]["id"] == "leaf-bank"
+        assert res["output_tax"]["id"] == "created-tax-leaf"
+        assert res["output_tax"]["parent_account_id"] == hdr_tax_id

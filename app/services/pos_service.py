@@ -214,29 +214,47 @@ async def record_pos_sale(
         raise ValueError("POS sale total must be greater than 0.")
 
     receipt_no = f"RCP-{datetime.now(timezone.utc).strftime('%y%m%d')}-{uuid.uuid4().hex[:5].upper()}"
-    if pm == "CASH":
-        tender_acct = await _pick_gl_account(
-            organization_id,
-            preferred_codes=("1020", "1021"),
-            account_type="ASSET",
-            name_keywords=("cash in hand", "petty cash", "cash"),
-            default_create={"code": "1020", "name": "Cash", "account_type": "ASSET", "normal_balance": "DEBIT", "parent_code": "1000"},
-        )
-    else:
-        tender_acct = await _pick_gl_account(
-            organization_id,
-            preferred_codes=("1010", "1011"),
-            account_type="ASSET",
-            name_keywords=("bank", "card", "merchant"),
-            default_create={"code": "1010", "name": "Bank", "account_type": "ASSET", "normal_balance": "DEBIT", "parent_code": "1000"},
-        )
-    rev_acct = await _pick_gl_account(
+    from app.services import llm_coa_reviewer
+
+    roles_req: List[Dict[str, Any]] = [
+        {
+            "role": "tender",
+            "account_type": "ASSET",
+            "description": f"Retail POS tender settlement via {pm} ({'physical cash drawer' if pm == 'CASH' else 'bank/card/mobile merchant settlement'})",
+            "preferred_codes": ("1020", "1021") if pm == "CASH" else ("1010", "1011"),
+            "name_keywords": ("cash in hand", "petty cash", "cash") if pm == "CASH" else ("bank", "card", "merchant"),
+            "default_create": (
+                {"code": "1020", "name": "Cash", "account_type": "ASSET", "normal_balance": "DEBIT", "parent_code": "1000"}
+                if pm == "CASH"
+                else {"code": "1010", "name": "Bank", "account_type": "ASSET", "normal_balance": "DEBIT", "parent_code": "1000"}
+            ),
+        },
+        {
+            "role": "revenue",
+            "account_type": "REVENUE",
+            "description": f"Retail POS product sales revenue for {', '.join(i['name'] for i in clean_items[:3])}",
+            "preferred_codes": ("4120", "4100", "4010"),
+            "name_keywords": ("sales revenue", "retail sales", "sales"),
+            "default_create": {"code": "4120", "name": "Sales Revenue", "account_type": "REVENUE", "normal_balance": "CREDIT", "parent_code": "4000"},
+        },
+    ]
+    if tax_d > 0:
+        roles_req.append({
+            "role": "output_tax",
+            "account_type": "LIABILITY",
+            "description": "Output Sales Tax / GST Payable collected on retail POS sale",
+            "preferred_codes": ("2110", "2115", "2130"),
+            "name_keywords": ("output - sales tax", "sales tax output", "output tax", "sales tax payable"),
+            "default_create": {"code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "normal_balance": "CREDIT", "parent_code": "2100"},
+        })
+
+    acct_map = await llm_coa_reviewer.review_and_resolve_accounts(
         organization_id,
-        preferred_codes=("4120", "4100", "4010"),
-        account_type="REVENUE",
-        name_keywords=("sales revenue", "retail sales", "sales"),
-        default_create={"code": "4120", "name": "Sales Revenue", "account_type": "REVENUE", "normal_balance": "CREDIT", "parent_code": "4000"},
+        context=f"POS Retail Sale {receipt_no} | method={pm} | net={float(net_sales)} | tax={float(tax_d)} | items={[i['name'] for i in clean_items]}",
+        roles=roles_req,
     )
+    tender_acct = acct_map["tender"]
+    rev_acct = acct_map["revenue"]
 
     j_lines: List[Dict[str, Any]] = [
         {
@@ -253,13 +271,7 @@ async def record_pos_sale(
         },
     ]
     if tax_d > 0:
-        tax_acct = await _pick_gl_account(
-            organization_id,
-            preferred_codes=("2110", "2115", "2130"),
-            account_type="LIABILITY",
-            name_keywords=("output - sales tax", "sales tax output", "output tax", "sales tax payable"),
-            default_create={"code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "normal_balance": "CREDIT", "parent_code": "2100"},
-        )
+        tax_acct = acct_map["output_tax"]
         j_lines.append({
             "account_id": tax_acct["id"],
             "description": f"POS sales tax {receipt_no}",
