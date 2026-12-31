@@ -4327,7 +4327,7 @@ async def _create_expense(organization_id: uuid.UUID, **kw) -> ToolResult:
 
             account_hint_id=account_hint,
 
-            payment_method=kw.get("payment_method") or data.get("payment_method"),
+            payment_method=kw.get("payment_method") or kw.get("payment_mode") or data.get("payment_mode") or data.get("payment_method"),
 
         )
 
