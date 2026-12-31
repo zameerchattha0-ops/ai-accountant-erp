@@ -173,3 +173,57 @@ async def test_update_document_status_quotation_accepted():
         assert m_upd.call_args.kwargs["row_id"] == qtn_id
         assert m_upd.call_args.kwargs["organization_id"] == org_id
         assert m_upd.call_args.kwargs["data"]["status"] == "ACCEPTED"
+
+
+@pytest.mark.asyncio
+async def test_pos_segregates_cash_card_and_skips_parent_headers():
+    org_id = uuid.uuid4()
+    hdr_cash_id = str(uuid.uuid4())
+    hdr_tax_id = str(uuid.uuid4())
+    hdr_rev_id = str(uuid.uuid4())
+    entry_id = str(uuid.uuid4())
+
+    coa_rows = [
+        {"id": hdr_cash_id, "code": "1000", "name": "Cash & Cash Equivalents", "account_type": "ASSET", "is_control_account": False, "parent_account_id": None},
+        {"id": "leaf-bank", "code": "1010", "name": "Bank", "account_type": "ASSET", "is_control_account": False, "parent_account_id": hdr_cash_id},
+        {"id": "leaf-cash", "code": "1020", "name": "Cash", "account_type": "ASSET", "is_control_account": False, "parent_account_id": hdr_cash_id},
+        {"id": hdr_rev_id, "code": "4000", "name": "Operating Revenue", "account_type": "REVENUE", "is_control_account": False, "parent_account_id": None},
+        {"id": "leaf-rev", "code": "4120", "name": "Sales Revenue", "account_type": "REVENUE", "is_control_account": False, "parent_account_id": hdr_rev_id},
+        {"id": hdr_tax_id, "code": "2100", "name": "Tax Payables", "account_type": "LIABILITY", "is_control_account": False, "parent_account_id": None},
+        {"id": "leaf-tax", "code": "2110", "name": "Output - Sales Tax Payable", "account_type": "LIABILITY", "is_control_account": False, "parent_account_id": hdr_tax_id},
+    ]
+
+    with patch("app.services.pos_service.fetch_one", new_callable=AsyncMock) as m_one, \
+         patch("app.services.pos_service.fetch_many", new_callable=AsyncMock) as m_many, \
+         patch("app.services.pos_service.insert_one", new_callable=AsyncMock) as m_ins, \
+         patch("app.services.accounting_service.prepare_journal", new_callable=AsyncMock) as m_prep, \
+         patch("app.services.accounting_service.validate_journal", new_callable=AsyncMock), \
+         patch("app.services.accounting_service.post_journal", new_callable=AsyncMock):
+        m_one.return_value = None
+        m_many.return_value = coa_rows
+        m_prep.return_value = {"entry": {"id": entry_id}}
+        m_ins.side_effect = lambda table, data: {"id": "sale-1", **data}
+
+        await pos_service.record_pos_sale(
+            org_id,
+            payload={
+                "external_receipt_id": "EXT-CASH-1",
+                "payment_method": "CASH",
+                "items": [{"name": "Rice", "quantity": 1, "unit_price": 1000, "tax_amount": 180}],
+            },
+        )
+        cash_lines = m_prep.call_args.kwargs["lines"]
+        assert cash_lines[0]["account_id"] == "leaf-cash"
+        assert cash_lines[1]["account_id"] == "leaf-rev"
+        assert cash_lines[2]["account_id"] == "leaf-tax"
+
+        await pos_service.record_pos_sale(
+            org_id,
+            payload={
+                "external_receipt_id": "EXT-CARD-1",
+                "payment_method": "CARD",
+                "items": [{"name": "Rice", "quantity": 1, "unit_price": 1000, "tax_amount": 180}],
+            },
+        )
+        card_lines = m_prep.call_args.kwargs["lines"]
+        assert card_lines[0]["account_id"] == "leaf-bank"

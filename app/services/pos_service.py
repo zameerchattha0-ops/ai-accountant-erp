@@ -91,14 +91,32 @@ async def _pick_gl_account(
     *,
     preferred_codes: tuple[str, ...],
     account_type: str,
+    name_keywords: tuple[str, ...] = (),
 ) -> Dict[str, Any]:
     accts = await fetch_many(
         "accounts",
         filters={"organization_id": str(organization_id), "is_active": True},
-        select="id, code, name, account_type, is_control_account",
+        select="id, code, name, account_type, is_control_account, parent_account_id",
         limit=500,
     )
-    leafs = [a for a in (accts or []) if not a.get("is_control_account")]
+    parent_ids = {
+        str(a.get("parent_account_id"))
+        for a in (accts or [])
+        if a.get("parent_account_id")
+    }
+    leafs = [
+        a
+        for a in (accts or [])
+        if not a.get("is_control_account") and str(a.get("id")) not in parent_ids
+    ]
+    for kw in name_keywords:
+        kw_l = kw.lower()
+        for a in leafs:
+            if (
+                str(a.get("account_type") or "").upper() == account_type.upper()
+                and kw_l in str(a.get("name") or "").lower()
+            ):
+                return a
     for code in preferred_codes:
         for a in leafs:
             if str(a.get("code") or "").strip() == code:
@@ -163,9 +181,26 @@ async def record_pos_sale(
         raise ValueError("POS sale total must be greater than 0.")
 
     receipt_no = f"RCP-{datetime.now(timezone.utc).strftime('%y%m%d')}-{uuid.uuid4().hex[:5].upper()}"
-    tender_codes = ("1000", "1020", "1010") if pm == "CASH" else ("1010", "1000")
-    tender_acct = await _pick_gl_account(organization_id, preferred_codes=tender_codes, account_type="ASSET")
-    rev_acct = await _pick_gl_account(organization_id, preferred_codes=("4000", "4100"), account_type="REVENUE")
+    if pm == "CASH":
+        tender_acct = await _pick_gl_account(
+            organization_id,
+            preferred_codes=("1020", "1021"),
+            account_type="ASSET",
+            name_keywords=("cash in hand", "petty cash", "cash"),
+        )
+    else:
+        tender_acct = await _pick_gl_account(
+            organization_id,
+            preferred_codes=("1010", "1011"),
+            account_type="ASSET",
+            name_keywords=("bank", "card", "merchant"),
+        )
+    rev_acct = await _pick_gl_account(
+        organization_id,
+        preferred_codes=("4120", "4100", "4010"),
+        account_type="REVENUE",
+        name_keywords=("sales revenue", "retail sales", "sales"),
+    )
 
     j_lines: List[Dict[str, Any]] = [
         {
@@ -182,7 +217,12 @@ async def record_pos_sale(
         },
     ]
     if tax_d > 0:
-        tax_acct = await _pick_gl_account(organization_id, preferred_codes=("2100", "2200", "2050"), account_type="LIABILITY")
+        tax_acct = await _pick_gl_account(
+            organization_id,
+            preferred_codes=("2110", "2115", "2130"),
+            account_type="LIABILITY",
+            name_keywords=("output - sales tax", "sales tax output", "output tax", "sales tax payable"),
+        )
         j_lines.append({
             "account_id": tax_acct["id"],
             "description": f"POS sales tax {receipt_no}",

@@ -54,14 +54,15 @@ async def seed_demo_showcase(
     today = datetime.now(timezone.utc).date().isoformat()
     summary: Dict[str, Any] = {"seeded": [], "skipped": []}
 
-    # 1. Core GL accounts
-    cash_acct = await _ensure_account(organization_id, code="1000", name="Cash in Hand", account_type="ASSET", normal_balance="DEBIT")
-    bank_acct = await _ensure_account(organization_id, code="1010", name="Bank Account", account_type="ASSET", normal_balance="DEBIT")
+    # 1. Core leaf GL accounts (never pick parent/header accounts like 1000, 2100, 4000, 6100)
+    cash_acct = await _ensure_account(organization_id, code="1020", name="Cash", account_type="ASSET", normal_balance="DEBIT")
+    bank_acct = await _ensure_account(organization_id, code="1010", name="Bank", account_type="ASSET", normal_balance="DEBIT")
     wht_acct = await _ensure_account(organization_id, code="2250", name="WHT Payable u/s 153", account_type="LIABILITY", normal_balance="CREDIT")
-    await _ensure_account(organization_id, code="2100", name="Sales Tax Payable", account_type="LIABILITY", normal_balance="CREDIT")
-    await _ensure_account(organization_id, code="4000", name="Sales Revenue", account_type="REVENUE", normal_balance="CREDIT")
-    rent_acct = await _ensure_account(organization_id, code="6100", name="Store Rent Expense", account_type="EXPENSE", normal_balance="DEBIT")
-    await _ensure_account(organization_id, code="6300", name="Bank Service Charges", account_type="EXPENSE", normal_balance="DEBIT")
+    await _ensure_account(organization_id, code="2110", name="Output - Sales Tax Payable", account_type="LIABILITY", normal_balance="CREDIT")
+    await _ensure_account(organization_id, code="4120", name="Sales Revenue", account_type="REVENUE", normal_balance="CREDIT")
+    rent_acct = await _ensure_account(organization_id, code="6210", name="Rent", account_type="EXPENSE", normal_balance="DEBIT")
+    accrued_acct = await _ensure_account(organization_id, code="2220", name="Accrued Expenses", account_type="LIABILITY", normal_balance="CREDIT")
+    await _ensure_account(organization_id, code="6710", name="Bank Charges", account_type="EXPENSE", normal_balance="DEBIT")
 
     # 2. Warehouses & stock transfer
     warehouses = await warehouse_service.list_warehouses(organization_id)
@@ -282,7 +283,7 @@ async def seed_demo_showcase(
     else:
         summary["skipped"].append("pos_sample_sale")
 
-    # 7. Recurring Monthly Rent Template
+    # 7. Recurring Monthly Rent Template (Dr 6210 Rent, Cr 2220 Accrued Expenses)
     rec_list = await recurring_service.list_templates(organization_id)
     if not rec_list:
         await recurring_service.create_template(
@@ -294,7 +295,7 @@ async def seed_demo_showcase(
                 "description": "Monthly Gulberg store rent accrual",
                 "lines": [
                     {"account_code": str(rent_acct["code"]), "debit": 85000.0, "credit": 0.0},
-                    {"account_code": str(cash_acct["code"]), "debit": 0.0, "credit": 85000.0},
+                    {"account_code": str(accrued_acct["code"]), "debit": 0.0, "credit": 85000.0},
                 ],
             },
             auto_post=False,
